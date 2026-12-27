@@ -41,7 +41,6 @@ parts:
     plugin: rust
     after: [rust-deps]
     source: .
-    rust-channel: stable
     rust-path: [crates/shelf]
     build-packages: [libfontconfig-dev, libxkbcommon-x11-dev, pkg-config]
     override-build: |
