@@ -5,7 +5,7 @@
 A fast, native book app for Windows, Linux and macOS. No account, no ads, no tracking.
 
 > [!NOTE]
-> Shelf for desktop is being planned. There is nothing to download yet. To read on your
+> Shelf for desktop is a prototype with invented books. There is nothing to download yet. To read on your
 > phone today, use [Shelf for Android](https://github.com/shelf-books/android).
 
 ## What it will do

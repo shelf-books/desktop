@@ -21,6 +21,7 @@ the [Code of Conduct](CODE_OF_CONDUCT.md).
 ## Setup
 
 You need the current stable [Rust](https://rustup.rs) on Windows, Linux or macOS.
+Debian and Ubuntu also need `libxkbcommon-x11-dev`.
 
 ```sh
 cargo run --locked
