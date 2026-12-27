@@ -9,7 +9,7 @@ on:
   push:
     tags: ["v*"]
   pull_request:
-    paths: [packaging/**, crates/shelf/build.rs, .github/workflows/release.yml]
+    paths: [packaging/**, snap/**, crates/shelf/build.rs, .github/workflows/release.yml]
   workflow_dispatch:
 
 permissions:
@@ -44,13 +44,27 @@ jobs:
   # No cache in both builds: a poisoned one could get into the packages.
   linux:
     needs: check
-    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - name: x64
+            runner: ubuntu-24.04
+            arch: amd64
+          - name: arm64
+            runner: ubuntu-24.04-arm
+            arch: arm64
+    name: linux (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
     # An old system, because the program needs at least the glibc it was built with.
     container: debian:12@sha256:b67460dbc208490b4a9bc304fbf64bdbba683ac535343686e2fe5639eeffd9e6
     env:
       VERSION: ${{ needs.check.outputs.version }}
-      NFPM: https://github.com/goreleaser/nfpm/releases/download/v2.49.2/nfpm_2.49.2_Linux_x86_64.tar.gz
-      NFPM_SHA256: 494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15
+      NAME: ${{ matrix.name }}
+      GOARCH: ${{ matrix.arch }}
+      NFPM: https://github.com/goreleaser/nfpm/releases/download/v2.49.2
+      NFPM_SHA256: |
+        494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15  nfpm_2.49.2_Linux_x86_64.tar.gz
+        c8fbda66464c76d0dff238ac6edbca5d818c14b333a10611f7dd9a492b7cefde  nfpm_2.49.2_Linux_arm64.tar.gz
     defaults:
       run:
         shell: bash
@@ -68,9 +82,10 @@ jobs:
       - run: cargo build --release --locked -p shelf
       - name: Pack
         run: |
-          curl -fsSL "$NFPM" -o nfpm.tar.gz
-          echo "$NFPM_SHA256  nfpm.tar.gz" | sha256sum --check
-          tar -xzf nfpm.tar.gz nfpm
+          file=nfpm_2.49.2_Linux_$(uname -m | sed s/aarch64/arm64/).tar.gz
+          curl -fsSLO "$NFPM/$file"
+          grep "$file" <<< "$NFPM_SHA256" | sha256sum --check
+          tar -xzf "$file" nfpm
 
           id=bid.shlf.Shelf share=stage/share licenses=stage/share/licenses/shelf-books
           install -D target/release/shelf-books -t stage/bin
@@ -81,13 +96,13 @@ jobs:
           python3 packaging/licenses.py > $licenses/THIRD_PARTY.txt
 
           mkdir dist
-          name=shelf-books-$VERSION-linux-x64
+          name=shelf-books-$VERSION-linux-$NAME
           ./nfpm package -f packaging/nfpm.yaml -p deb -t dist/$name.deb
           ./nfpm package -f packaging/nfpm.yaml -p rpm -t dist/$name.rpm
           tar -czf dist/$name.tar.gz --transform "s/^stage/$name/" --owner=0 --group=0 stage
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: linux
+          name: linux-${{ matrix.name }}
           path: dist
           if-no-files-found: error
           retention-days: 7
@@ -162,9 +177,30 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: linux
+          name: linux-x64
           path: dist
       - run: docker run --rm -v "$PWD/dist:/dist:ro" "$SYSTEM" sh -c "$SCRIPT"
+
+  # The Snap Store builds the published snap itself. This only tells whether it can.
+  snap:
+    if: github.ref_type != 'tag'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo snap install snapcraft --classic
+      - run: sudo snapcraft pack --destructive-mode
+      - run: |
+          sudo snap install --dangerous ./*.snap
+          sudo snap connections shelf-books
+          sudo apt-get install --yes xvfb > /dev/null
+          xvfb-run -a timeout 20 snap run shelf-books || test $? = 124
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: snap
+          path: "*.snap"
+          retention-days: 7
 
   # Runs nothing from the repository, because only here can a token sign and publish.
   publish:
@@ -191,3 +227,37 @@ jobs:
         run: >
           gh release create "$GITHUB_REF_NAME" dist/* --verify-tag
           --title "Shelf $GITHUB_REF_NAME" --generate-notes
+
+  # The stores get only published files. Each job sees only the key of its own store.
+  aur:
+    needs: [check, publish]
+    runs-on: ubuntu-24.04
+    environment: aur
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fill in version and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$GITHUB_REF_NAME" -p SHA256SUMS
+          sum() { grep "linux-$1.tar.gz" SHA256SUMS | cut -d " " -f 1; }
+          sed -i "s/@VERSION@/$VERSION/g; s/@SHA256_X64@/$(sum x64)/
+            s/@SHA256_ARM64@/$(sum arm64)/" packaging/aur/PKGBUILD packaging/aur/.SRCINFO
+      - name: Push
+        env:
+          AUR_KEY: ${{ secrets.AUR_KEY }}
+          HOST_KEY: aur.archlinux.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEuBKrPzbawxA/k2g6NcyV5jmqwJ2s+zpgZGZ7tpLIcN
+        run: |
+          eval "$(ssh-agent)" && ssh-add - <<< "$AUR_KEY"
+          echo "$HOST_KEY" > known_hosts
+          export GIT_SSH_COMMAND="ssh -o UserKnownHostsFile=$PWD/known_hosts"
+          git clone ssh://aur@aur.archlinux.org/shelf-books-bin.git aur
+          cp packaging/aur/PKGBUILD packaging/aur/.SRCINFO aur && cd aur
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add PKGBUILD .SRCINFO && git commit -m "Release $VERSION"
+          git push origin HEAD:master

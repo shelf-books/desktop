@@ -1,0 +1,25 @@
+# Copyright the Shelf contributors
+# SPDX-License-Identifier: MIT
+
+# Maintainer: tn3w
+pkgname=shelf-books-bin
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc='Keep a library of your books'
+arch=(x86_64 aarch64)
+url='https://github.com/shelf-books/desktop'
+license=(MIT)
+depends=(gcc-libs glibc libglvnd libxkbcommon-x11 vulkan-icd-loader wayland)
+provides=(shelf-books)
+conflicts=(shelf-books)
+options=(!strip !debug)
+source_x86_64=("$url/releases/download/v$pkgver/shelf-books-$pkgver-linux-x64.tar.gz")
+source_aarch64=("$url/releases/download/v$pkgver/shelf-books-$pkgver-linux-arm64.tar.gz")
+sha256sums_x86_64=(@SHA256_X64@)
+sha256sums_aarch64=(@SHA256_ARM64@)
+
+package() {
+    cd "shelf-books-$pkgver-linux-"*
+    install -d "$pkgdir/usr"
+    cp -r --no-preserve=ownership bin share "$pkgdir/usr"
+}

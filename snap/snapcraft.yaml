@@ -1,0 +1,49 @@
+# Copyright the Shelf contributors
+# SPDX-License-Identifier: MIT
+
+name: shelf-books
+title: Shelf
+summary: Keep a library of your books
+description: |
+  A fast, native book app. Add books by dropping files, search while typing, and sort them
+  by shelves, lists and ratings. No account, no ads, no tracking.
+license: MIT
+website: https://shlf.bid
+source-code: https://github.com/shelf-books/desktop
+issues: https://github.com/shelf-books/desktop/issues
+icon: packaging/bid.shlf.Shelf.svg
+adopt-info: shelf-books
+
+base: core24
+grade: stable
+confinement: strict
+platforms:
+  amd64:
+  arm64:
+
+apps:
+  shelf-books:
+    command: bin/shelf-books
+    desktop: share/applications/bid.shlf.Shelf.desktop
+    extensions: [gnome]
+    plugs:
+      - home
+      - network
+      - network-bind
+      - removable-media
+
+parts:
+  shelf-books:
+    plugin: rust
+    source: .
+    rust-channel: stable
+    rust-path: [crates/shelf]
+    build-packages: [libfontconfig-dev, libxkbcommon-x11-dev, pkg-config]
+    override-build: |
+      craftctl default
+      craftctl set version="$(grep -m1 -oP '^version = "\K[0-9.]+' Cargo.toml)"
+      id=bid.shlf.Shelf share=$CRAFT_PART_INSTALL/share
+      install -Dm644 packaging/$id.desktop -t "$share/applications"
+      sed -i 's|^Icon=.*|Icon=${SNAP}/meta/gui/icon.svg|' "$share/applications/$id.desktop"
+      install -Dm644 LICENSE -t "$share/licenses/shelf-books"
+      python3 packaging/licenses.py > "$share/licenses/shelf-books/THIRD_PARTY.txt"

@@ -32,7 +32,7 @@ One program in Rust for all systems, built to start and respond without noticeab
 
 | System | Planned packages | Tested |
 |---|---|---|
-| Linux | Flatpak, AppImage, Snap, deb, rpm, Arch package, plain archive | By us and on GitHub |
+| Linux | Snap, Arch (AUR), deb, rpm, archive, each for x64 and ARM; openSUSE, Fedora, Debian and Ubuntu repositories | By us and on GitHub |
 | Windows | Installer and portable program | By us and on GitHub |
 | macOS | Disk image | No, we have no Mac |
 

@@ -3,7 +3,7 @@
 
 name: shelf-books
 version: ${VERSION}
-arch: amd64
+arch: ${GOARCH}
 maintainer: The Shelf contributors <https://github.com/shelf-books/desktop/issues>
 description: Keep a library of your books
 homepage: https://shlf.bid
