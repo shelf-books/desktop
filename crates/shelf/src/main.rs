@@ -1,6 +1,9 @@
 // Copyright the Shelf contributors
 // SPDX-License-Identifier: MIT
 
+// Without this, Windows opens a console beside the window.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 /// A shortcut with Ctrl, or with Cmd on macOS.
 macro_rules! secondary {
     ($key:literal) => {

@@ -23,14 +23,22 @@ These rules apply to all code, and a pull request that breaks one is not merged:
 | Archives | Files are written outside their directory | Paths from an archive are never used as paths on the disk |
 | Sync | Someone reads or changes a library | Only paired devices, always encrypted, with established protocols and no cryptography of our own |
 | Internet | Reading habits leak | HTTPS only, and only for features the user asked for. No tracking |
-| Pull requests | A workflow leaks a token or publishes a release | Workflows can only read the repository and have no secrets. Actions are pinned to a commit |
+| Pull requests | A workflow leaks a token or publishes a release | Workflows can only read the repository and have no secrets. Only a release can write, and it waits for a maintainer. Actions are pinned to a commit |
 
 CodeQL and Semgrep check every change, and Dependabot reports vulnerable dependencies.
 
 ## Verify a release
 
-There is nothing to verify yet. Releases will be built by GitHub from a signed tag that
-nobody can move, and carry a signed proof of that.
+There is no release yet. Each one will be built by GitHub from a signed tag that nobody can
+move, published only after a maintainer approved it, and cannot be changed afterwards. Check
+that a file comes from there with the [GitHub CLI](https://cli.github.com):
+
+```sh
+gh attestation verify FILE --repo shelf-books/desktop \
+  --signer-workflow shelf-books/desktop/.github/workflows/release.yml
+```
+
+The Windows installer has no certificate of its own yet, so Windows warns about it.
 
 ## Known limits
 

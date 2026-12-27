@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Copyright the Shelf contributors -->
+<!-- SPDX-License-Identifier: MIT -->
+<component type="desktop-application">
+  <id>bid.shlf.Shelf</id>
+  <name>Shelf</name>
+  <summary>Keep a library of your books</summary>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <developer id="bid.shlf"><name>The Shelf contributors</name></developer>
+  <description>
+    <p>
+      A fast, native book app. Add books by dropping files, search while typing, and sort them
+      by shelves, lists and ratings. No account, no ads, no tracking.
+    </p>
+  </description>
+  <launchable type="desktop-id">bid.shlf.Shelf.desktop</launchable>
+  <url type="homepage">https://shlf.bid</url>
+  <url type="bugtracker">https://github.com/shelf-books/desktop/issues</url>
+  <url type="vcs-browser">https://github.com/shelf-books/desktop</url>
+  <screenshots>
+    <screenshot type="default">
+      <image>https://raw.githubusercontent.com/shelf-books/desktop/main/.github/assets/library_light.webp</image>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/shelf-books/desktop/main/.github/assets/table_light.webp</image>
+    </screenshot>
+  </screenshots>
+  <content_rating type="oars-1.1" />
+</component>

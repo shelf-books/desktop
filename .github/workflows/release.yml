@@ -1,0 +1,193 @@
+# Copyright the Shelf contributors
+# SPDX-License-Identifier: MIT
+
+# A tag builds the packages and publishes them after a maintainer approved it. Everything
+# else only builds and tries them.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths: [packaging/**, crates/shelf/build.rs, .github/workflows/release.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: version
+        run: |
+          version=$(grep -m1 -oP '^version = "\K[0-9.]+' Cargo.toml)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: The tag is signed, on main and has the version of the code
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          test "$GITHUB_REF_NAME" = "v$VERSION"
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+          api="repos/$GITHUB_REPOSITORY/git"
+          tag=$(gh api "$api/ref/tags/$GITHUB_REF_NAME" --jq .object.sha)
+          test "$(gh api "$api/tags/$tag" --jq .verification.verified)" = true
+
+  # No cache in both builds: a poisoned one could get into the packages.
+  linux:
+    needs: check
+    runs-on: ubuntu-24.04
+    # An old system, because the program needs at least the glibc it was built with.
+    container: debian:12@sha256:b67460dbc208490b4a9bc304fbf64bdbba683ac535343686e2fe5639eeffd9e6
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      NFPM: https://github.com/goreleaser/nfpm/releases/download/v2.49.2/nfpm_2.49.2_Linux_x86_64.tar.gz
+      NFPM_SHA256: 494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: |
+          apt-get update
+          apt-get install --yes build-essential ca-certificates curl git pkg-config \
+            python3 libfontconfig-dev libxkbcommon-x11-dev
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - run: cargo build --release --locked -p shelf
+      - name: Pack
+        run: |
+          curl -fsSL "$NFPM" -o nfpm.tar.gz
+          echo "$NFPM_SHA256  nfpm.tar.gz" | sha256sum --check
+          tar -xzf nfpm.tar.gz nfpm
+
+          id=bid.shlf.Shelf share=stage/share licenses=stage/share/licenses/shelf-books
+          install -D target/release/shelf-books -t stage/bin
+          install -Dm644 packaging/$id.desktop -t $share/applications
+          install -Dm644 packaging/$id.metainfo.xml -t $share/metainfo
+          install -Dm644 packaging/$id.svg -t $share/icons/hicolor/scalable/apps
+          install -Dm644 LICENSE -t $licenses
+          python3 packaging/licenses.py > $licenses/THIRD_PARTY.txt
+
+          mkdir dist
+          name=shelf-books-$VERSION-linux-x64
+          ./nfpm package -f packaging/nfpm.yaml -p deb -t dist/$name.deb
+          ./nfpm package -f packaging/nfpm.yaml -p rpm -t dist/$name.rpm
+          tar -czf dist/$name.tar.gz --transform "s/^stage/$name/" --owner=0 --group=0 stage
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux
+          path: dist
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    needs: check
+    runs-on: windows-2025
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      # So that nobody has to install the Visual C++ runtime.
+      RUSTFLAGS: -C target-feature=+crt-static
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - run: cargo build --release --locked -p shelf
+      - name: Pack
+        run: |
+          mkdir stage dist
+          cp target/release/shelf-books.exe LICENSE stage
+          python packaging/licenses.py > stage/THIRD_PARTY.txt
+          "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" -DVersion="$VERSION" \
+            packaging/shelf.iss
+          7z a "dist/shelf-books-$VERSION-windows-x64.zip" ./stage/*
+      - name: Install, start and remove it
+        shell: pwsh
+        run: |
+          $setup = Get-Item dist/*-setup.exe
+          $quiet = "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"
+          Start-Process $setup $quiet -Wait
+          $folder = "$env:LOCALAPPDATA\Programs\Shelf"
+          $app = Start-Process "$folder\shelf-books.exe" -PassThru
+          Start-Sleep 10
+          if ($app.HasExited) { throw "Shelf ended with $($app.ExitCode)" }
+          Stop-Process $app
+          Start-Sleep 2
+          Start-Process "$folder\unins000.exe" $quiet -Wait
+          if (Test-Path "$folder\shelf-books.exe") { throw "Shelf is still there" }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows
+          path: dist
+          if-no-files-found: error
+          retention-days: 7
+
+  try:
+    needs: linux
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: debian:12
+            install: apt-get update && apt-get install -y xvfb /dist/*.deb
+          - system: ubuntu:26.04
+            install: apt-get update && apt-get install -y xvfb /dist/*.deb
+          - system: fedora:43
+            install: dnf install -y xorg-x11-server-Xvfb xorg-x11-xauth /dist/*.rpm
+    name: try (${{ matrix.system }})
+    env:
+      SYSTEM: ${{ matrix.system }}
+      # Ends with 124 if the window is still open after ten seconds.
+      SCRIPT: >
+        (${{ matrix.install }}) > /dev/null &&
+        { xvfb-run -a timeout 10 shelf-books; test $? = 124; }
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux
+          path: dist
+      - run: docker run --rm -v "$PWD/dist:/dist:ro" "$SYSTEM" sh -c "$SCRIPT"
+
+  # Runs nothing from the repository, because only here can a token sign and publish.
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [check, linux, windows, try]
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      attestations: write
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - run: cd dist && sha256sum -- * > SHA256SUMS
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/*
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: >
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag
+          --title "Shelf $GITHUB_REF_NAME" --generate-notes

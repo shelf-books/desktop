@@ -1,0 +1,35 @@
+# Copyright the Shelf contributors
+# SPDX-License-Identifier: MIT
+
+name: shelf-books
+version: ${VERSION}
+arch: amd64
+maintainer: The Shelf contributors <https://github.com/shelf-books/desktop/issues>
+description: Keep a library of your books
+homepage: https://shlf.bid
+license: MIT
+section: misc
+
+contents:
+  - src: stage/
+    dst: /usr
+    type: tree
+
+overrides:
+  deb:
+    depends:
+      - libc6 (>= 2.36)
+      - libegl1
+      - libvulkan1
+      - libwayland-client0
+      - libwayland-egl1
+      - libxkbcommon-x11-0
+    recommends: [mesa-vulkan-drivers]
+  rpm:
+    depends:
+      - libglvnd-egl
+      - libwayland-client
+      - libwayland-egl
+      - libxkbcommon-x11
+      - vulkan-loader
+    recommends: [mesa-vulkan-drivers]

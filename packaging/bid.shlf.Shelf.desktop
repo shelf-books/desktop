@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Shelf
+GenericName=Book library
+GenericName[de]=Bücherverwaltung
+Comment=Keep a library of your books
+Comment[de]=Eine Bibliothek für deine Bücher
+Exec=shelf-books
+Icon=bid.shlf.Shelf
+Categories=Office;
+Keywords=ebook;epub;library;
+StartupWMClass=bid.shlf.Shelf
