@@ -1,0 +1,322 @@
+// Copyright the Shelf contributors
+// SPDX-License-Identifier: MIT
+
+//! The books of the app. Every function can take long, so call them on another thread
+//! than the one of the window.
+
+mod catalogue;
+mod files;
+mod folder;
+mod import;
+mod shelf;
+
+pub use catalogue::{Author, Catalogue, Found};
+pub use files::Find;
+pub use shelf::{Book, Shelf};
+pub use sync::{Change, Store};
+
+use anyhow::Result;
+use jiff::ZonedDateTime;
+use rusqlite::Connection;
+use serde_json::{Map, Value, json};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    fs,
+    iter::Peekable,
+    path::{Path, PathBuf},
+    thread,
+    vec::IntoIter,
+};
+use sync::Have;
+
+type Fields = Map<String, Value>;
+
+/// The fields of an item with the time each was changed.
+type Timed = BTreeMap<String, (i64, Value)>;
+
+/// A field of all items in the order of their ids.
+type Sorted = Peekable<IntoIter<(String, Value)>>;
+
+pub struct Library {
+    /// For reading. Changes by the user go through `change`, so they can be undone.
+    pub store: Store,
+    path: PathBuf,
+    device: String,
+    books: PathBuf,
+    covers: PathBuf,
+    /// Where the files are. Not in the store, because that is the same on all devices.
+    files: Connection,
+    undo: Vec<Vec<Change>>,
+}
+
+impl Library {
+    /// Opens the library in the file `path`, whose books are in the folder `books`.
+    pub fn open(path: &Path, books: &Path, device: &str) -> Result<Library> {
+        fs::create_dir_all(books)?;
+        Ok(Library {
+            store: Store::open(path, device)?,
+            path: path.into(),
+            device: device.into(),
+            books: books.canonicalize()?,
+            covers: path.with_extension("covers"),
+            files: files::open_index(&path.with_extension("files"))?,
+            undo: Vec::new(),
+        })
+    }
+
+    pub fn shelf(&self) -> Result<Shelf> {
+        let removed = self.removed()?;
+        let same = self.same()?;
+        let fields = ["title", "author", "shelf", "added"];
+        let (path, device) = (&self.path, &self.device);
+        let read = |field| sorted(&Store::open(path, device)?, field);
+        let [titles, authors, shelves, added] = thread::scope(|scope| {
+            let threads = fields.map(|field| scope.spawn(move || read(field)));
+            threads.map(|it| it.join().expect("reading does not panic"))
+        });
+        let (mut authors, mut shelves, mut added) = (authors?, shelves?, added?);
+
+        let mut shelf = Shelf::default();
+        for (item, title) in titles? {
+            let is_merged = same.contains_key(&item) && follow(&same, &item) != item;
+            if !is_book(&item) || is_merged || removed.contains(&item) {
+                continue;
+            }
+            shelf.push(Book {
+                title: into_text(title),
+                author: into_text(take(&mut authors, &item)),
+                shelf: into_text(take(&mut shelves, &item)),
+                added: take(&mut added, &item).as_i64().unwrap_or(0),
+                item,
+            });
+        }
+        Ok(shelf)
+    }
+
+    /// Records what the user changed, as one step for `undo`.
+    pub fn change(&mut self, changes: Vec<Change>) -> Result<()> {
+        let before = changes.iter().map(|change| self.before(change));
+        let before = before.collect::<Result<_>>()?;
+        self.store.set(changes)?;
+        self.undo.push(before);
+        Ok(())
+    }
+
+    /// Takes back the last step of this session. Returns false if there is none.
+    pub fn undo(&mut self) -> Result<bool> {
+        let Some(mut step) = self.undo.pop() else {
+            return Ok(false);
+        };
+        step.reverse();
+        self.store.set(step)?;
+        Ok(true)
+    }
+
+    fn before(&self, change: &Change) -> Result<Change> {
+        let known = self.store.item(&change.item)?;
+        let old = |name: &String| known.get(name).cloned().unwrap_or_default();
+        let set = if known.is_empty() {
+            fields(json!({ "removed": true }))
+        } else {
+            let names = change.set.keys();
+            names.map(|name| (name.clone(), old(name))).collect()
+        };
+        Ok(Change {
+            item: change.item.clone(),
+            set,
+            time: None,
+        })
+    }
+
+    /// Records where a book is open. Not a step for `undo`.
+    pub fn read_to(&self, book: &str, position: Value, pages_turned: u32) -> Result<()> {
+        let mut changes = vec![change(book, json!({ "position": position }), None)];
+        if pages_turned > 0 {
+            let day = format!("day:{}:{}", ZonedDateTime::now().date(), self.device);
+            let read = self.store.item(&day)?;
+            let read = read.get("pages").and_then(Value::as_i64).unwrap_or(0);
+            let pages = read.saturating_add(pages_turned.into());
+            changes.push(change(&day, json!({ "pages": pages }), None));
+        }
+        self.store.set(changes)
+    }
+
+    /// The pages read on each day, such as `2026-12-27`, on all devices.
+    pub fn days(&self) -> Result<BTreeMap<String, i64>> {
+        let mut days = BTreeMap::new();
+        for (item, pages) in self.store.field("pages")? {
+            let mut parts = item.split(':');
+            if let (Some("day"), Some(day)) = (parts.next(), parts.next()) {
+                let total: &mut i64 = days.entry(day.into()).or_default();
+                *total = total.saturating_add(pages.as_i64().unwrap_or(0));
+            }
+        }
+        Ok(days)
+    }
+
+    /// The highlights or bookmarks of a book. `kind` is `highlight` or `bookmark`.
+    pub fn marks(&self, kind: &str, book: &str) -> Result<Vec<(String, Fields)>> {
+        let same = self.same()?;
+        let mut marks = Vec::new();
+        for (item, of) in self.store.field("book")? {
+            let is_kind = item.split(':').next() == Some(kind);
+            if !is_kind || of.as_str().is_none_or(|of| follow(&same, of) != book) {
+                continue;
+            }
+            let mark = self.store.item(&item)?;
+            if mark.get("removed") != Some(&true.into()) {
+                marks.push((item, mark));
+            }
+        }
+        Ok(marks)
+    }
+
+    /// The names of all lists by their field.
+    pub fn lists(&self) -> Result<BTreeMap<String, String>> {
+        let mut lists = BTreeMap::new();
+        for fields in self.everything()?.into_values() {
+            let names = fields
+                .into_iter()
+                .filter(|(key, _)| key.starts_with("list:"));
+            for (key, (_, name)) in names {
+                if let Value::String(name) = name {
+                    lists.insert(key, name);
+                }
+            }
+        }
+        Ok(lists)
+    }
+
+    /// Makes two books one. What `into` does not know yet is taken from `book`.
+    pub fn merge(&mut self, book: &str, into: &str) -> Result<()> {
+        let changes = self.merged(&self.everything()?, book, into, None)?;
+        self.change(changes)
+    }
+
+    fn merged(
+        &self,
+        all: &BTreeMap<String, Timed>,
+        book: &str,
+        into: &str,
+        time: Option<i64>,
+    ) -> Result<Vec<Change>> {
+        let same = self.same()?;
+        if follow(&same, into) == follow(&same, book) {
+            return Ok(Vec::new());
+        }
+
+        let known = self.store.item(into)?;
+        let mut changes = vec![change(book, json!({ "same": into }), time)];
+        for (name, (time, value)) in all.get(book).into_iter().flatten() {
+            let is_own = ["same", "removed"].contains(&name.as_str());
+            if !is_own && !known.contains_key(name) {
+                changes.push(change(into, json!({ name: value }), Some(*time)));
+            }
+        }
+        Ok(changes)
+    }
+
+    /// All items, also removed ones, with their cleared fields.
+    fn everything(&self) -> Result<BTreeMap<String, Timed>> {
+        let mut items = BTreeMap::<_, Timed>::new();
+        let mut have = Have::new();
+        loop {
+            // One answer has only as much as fits into a message.
+            let changes = self.store.missing(&have, u32::MAX)?;
+            if changes.is_empty() {
+                return Ok(items);
+            }
+            for change in changes {
+                let time = change.time.0;
+                let fields = change.set.into_iter();
+                let fields = fields.map(|(name, value)| (name, (time, value)));
+                items.entry(change.item).or_default().extend(fields);
+                have.insert(change.device, change.number);
+            }
+        }
+    }
+
+    fn removed(&self) -> Result<HashSet<String>> {
+        let removed = self.store.field("removed")?.into_iter();
+        let removed = removed.filter(|(_, value)| *value == true);
+        Ok(removed.map(|(item, _)| item).collect())
+    }
+
+    /// The books that were merged into another one.
+    fn same(&self) -> Result<HashMap<String, String>> {
+        self.texts("same")
+    }
+
+    fn texts(&self, field: &str) -> Result<HashMap<String, String>> {
+        let texts = self.store.field(field)?.into_iter();
+        let texts = texts.filter_map(|(item, value)| match value {
+            Value::String(text) => Some((item, text)),
+            _ => None,
+        });
+        Ok(texts.collect())
+    }
+}
+
+/// The field and value that put a book on a list. Null instead takes it off.
+pub fn list(name: &str) -> (String, Value) {
+    let name = name.replace(',', " ");
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    (format!("list:{}", name.to_lowercase()), name.into())
+}
+
+/// The id of a new item, such as a `highlight` or `bookmark`.
+pub fn new_item(kind: &str) -> Result<String> {
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes)?;
+    Ok(format!("{kind}:{}", hex::encode(bytes)))
+}
+
+fn is_book(item: &str) -> bool {
+    item.starts_with("work:") || item.starts_with("book:")
+}
+
+/// The book that `item` was merged into, or itself.
+fn follow<'a>(same: &'a HashMap<String, String>, item: &'a str) -> &'a str {
+    let mut seen = vec![item];
+    while let Some(next) = same.get(seen[seen.len() - 1]) {
+        // Two devices can merge the same books in opposite directions.
+        if let Some(start) = seen.iter().position(|it| it == next) {
+            return seen[start..].iter().min().expect("has the start");
+        }
+        seen.push(next);
+    }
+    seen[seen.len() - 1]
+}
+
+/// Much faster to go through side by side than maps.
+fn sorted(store: &Store, field: &str) -> Result<Sorted> {
+    let mut values = store.field(field)?;
+    values.sort_unstable_by(|(one, _), (other, _)| one.cmp(other));
+    Ok(values.into_iter().peekable())
+}
+
+/// The value of an item. Those of the items before it are skipped.
+fn take(values: &mut Sorted, item: &str) -> Value {
+    while values.next_if(|(it, _)| it.as_str() < item).is_some() {}
+    let value = values.next_if(|(it, _)| it == item);
+    value.map(|(_, value)| value).unwrap_or_default()
+}
+
+fn into_text(value: Value) -> String {
+    match value {
+        Value::String(text) => text,
+        _ => String::new(),
+    }
+}
+
+fn change(item: &str, set: Value, time: Option<i64>) -> Change {
+    let (item, set) = (item.into(), fields(set));
+    Change { item, set, time }
+}
+
+fn fields(value: Value) -> Fields {
+    match value {
+        Value::Object(fields) => fields,
+        _ => Fields::new(),
+    }
+}

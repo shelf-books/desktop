@@ -1,0 +1,460 @@
+// Copyright the Shelf contributors
+// SPDX-License-Identifier: MIT
+
+use library::{Change, Found, Library, list, new_item};
+use rusqlite::Connection;
+use serde_json::{Map, Value, json};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+use tempfile::TempDir;
+
+fn open(folder: &TempDir) -> Library {
+    let path = folder.path();
+    Library::open(&path.join("library.db"), &path.join("books"), "desk").unwrap()
+}
+
+fn new_library() -> (TempDir, Library) {
+    let folder = TempDir::new().unwrap();
+    let library = open(&folder);
+    (folder, library)
+}
+
+fn set(library: &mut Library, item: &str, set: Value) {
+    let set = serde_json::from_value(set).unwrap();
+    let item = item.into();
+    let change = Change {
+        item,
+        set,
+        time: None,
+    };
+    library.change(vec![change]).unwrap();
+}
+
+fn nothing(_: &str, _: &str, _: &str) -> Option<Found> {
+    None
+}
+
+fn found(id: u32, title: &str, author: &str) -> Option<Found> {
+    let authors = json!([{ "name": author }]);
+    let book = json!({ "id": id, "language": "de", "title": title, "authors": authors });
+    Some(serde_json::from_value(book).unwrap())
+}
+
+fn write(folder: &TempDir, name: &str, content: &str) -> PathBuf {
+    let path = folder.path().join(name);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, content).unwrap();
+    path
+}
+
+fn add(library: &mut Library, path: &Path) -> String {
+    let mut added = library.add(&[path.into()], &nothing).unwrap();
+    added.remove(0).unwrap()
+}
+
+fn titles(library: &Library, query: &str) -> Vec<String> {
+    let shelf = library.shelf().unwrap();
+    let found = shelf.search(query).into_iter();
+    found
+        .map(|index| shelf.books[index].title.clone())
+        .collect()
+}
+
+fn field(library: &Library, item: &str, name: &str) -> Value {
+    let mut fields = library.store.item(item).unwrap();
+    fields.remove(name).unwrap_or_default()
+}
+
+#[test]
+fn search_needs_every_word_without_case_and_accents() {
+    let (_folder, mut library) = new_library();
+    let books = [
+        ("Straße nach Łódź", "Zoë Müller"),
+        ("Silent Garden", "Ada Lindholm"),
+        ("Garden of Paper", "Jonas Weber"),
+        ("Ελλάδα", "Jose\u{301} Søren"),
+        ("モモ", "ミヒャエル・エンデ"),
+    ];
+    for (number, (title, author)) in books.iter().enumerate() {
+        let fields = json!({ "title": title, "author": author });
+        set(&mut library, &format!("work:{}", number + 1), fields);
+    }
+    set(&mut library, "word:en:garden", json!({ "title": "Garden" }));
+
+    assert_eq!(titles(&library, "LODZ strasse zoe"), ["Straße nach Łódź"]);
+    assert_eq!(
+        titles(&library, "garden"),
+        ["Silent Garden", "Garden of Paper"]
+    );
+    assert_eq!(titles(&library, "weber GARDEN"), ["Garden of Paper"]);
+    assert_eq!(titles(&library, "ελλαδα josé soren"), ["Ελλάδα"]);
+    assert_eq!(titles(&library, "モモ"), ["モモ"]);
+    assert_eq!(titles(&library, "lindholm garden\nof"), [""; 0]);
+    assert_eq!(titles(&library, " ").len(), books.len());
+}
+
+#[test]
+fn hides_removed_and_merged_books() {
+    let (_folder, mut library) = new_library();
+    set(&mut library, "work:1", json!({ "title": "One" }));
+    set(
+        &mut library,
+        "work:2",
+        json!({ "title": "Two", "rating": 2 }),
+    );
+    set(
+        &mut library,
+        "book:3",
+        json!({ "title": "2", "rating": 5, "notes": "n" }),
+    );
+    set(
+        &mut library,
+        "highlight:a",
+        json!({ "book": "book:3", "text": "x" }),
+    );
+    set(&mut library, "work:1", json!({ "removed": true }));
+    library.merge("book:3", "work:2").unwrap();
+
+    assert_eq!(titles(&library, ""), ["Two"]);
+    let two = library.store.item("work:2").unwrap();
+    let expected = json!({ "title": "Two", "rating": 2, "notes": "n" });
+    assert_eq!(Value::from(two), expected);
+    assert_eq!(library.marks("highlight", "work:2").unwrap().len(), 1);
+
+    set(&mut library, "work:2", json!({ "same": "book:3" }));
+    assert_eq!(titles(&library, ""), ["2"], "merged in both directions");
+}
+
+#[test]
+fn undo_takes_back_one_step_after_the_other() {
+    let (_folder, mut library) = new_library();
+    set(
+        &mut library,
+        "work:1",
+        json!({ "title": "One", "rating": 3 }),
+    );
+    set(
+        &mut library,
+        "work:1",
+        json!({ "rating": 5, "notes": "good" }),
+    );
+    let highlight = new_item("highlight").unwrap();
+    let mark = json!({ "book": "work:1", "text": "x" });
+    set(&mut library, &highlight, mark);
+    assert_eq!(library.marks("highlight", "work:1").unwrap().len(), 1);
+
+    assert!(library.undo().unwrap());
+    assert!(library.marks("highlight", "work:1").unwrap().is_empty());
+    assert!(library.undo().unwrap());
+    let one = Value::from(library.store.item("work:1").unwrap());
+    assert_eq!(one, json!({ "title": "One", "rating": 3 }));
+    assert!(library.undo().unwrap());
+    assert!(titles(&library, "").is_empty());
+    assert!(!library.undo().unwrap());
+}
+
+#[test]
+fn keeps_lists_positions_and_pages() {
+    let (_folder, mut library) = new_library();
+    let lists = [list(" Zum  Lesen, bald "), list("ÄRZTE")];
+    let lists: Map<_, _> = lists.into_iter().collect();
+    set(&mut library, "work:1", lists.into());
+    library
+        .read_to("work:1", json!({ "page": 3, "pages": 9 }), 2)
+        .unwrap();
+    library
+        .read_to("work:1", json!({ "page": 4, "pages": 9 }), 1)
+        .unwrap();
+
+    let lists: Vec<_> = library.lists().unwrap().into_iter().collect();
+    let expected = [
+        ("list:zum lesen bald", "Zum Lesen bald"),
+        ("list:ärzte", "ÄRZTE"),
+    ];
+    assert_eq!(lists, expected.map(|(key, name)| (key.into(), name.into())));
+    assert_eq!(field(&library, "work:1", "position")["page"], 4);
+    assert_eq!(library.days().unwrap().into_values().sum::<i64>(), 3);
+}
+
+#[test]
+fn the_same_file_is_one_book_and_found_after_moving() {
+    let (folder, mut library) = new_library();
+    let path = write(&folder, "in/Momo.txt", "Beppo");
+    let copy = write(&folder, "in/copy.txt", "Beppo");
+    let book = add(&mut library, &path);
+
+    // The first 4 bytes of the SHA-256 of the content.
+    assert_eq!(book, "book:757190775");
+    assert_eq!(add(&mut library, &copy), book);
+    assert_eq!(titles(&library, ""), ["Momo"]);
+
+    let books = folder.path().join("books").canonicalize().unwrap();
+    let file = library.file(&book).unwrap().unwrap();
+    assert_eq!(file, books.join("Unknown").join("Momo.txt"));
+    assert!(path.exists());
+
+    let moved = books.join("Other.txt");
+    fs::rename(&file, &moved).unwrap();
+    assert_eq!(library.file(&book).unwrap(), Some(moved.clone()));
+    fs::write(&moved, "something else").unwrap();
+    assert_eq!(library.file(&book).unwrap(), None);
+}
+
+#[test]
+fn a_removed_book_comes_back_when_it_is_added_again() {
+    let (folder, mut library) = new_library();
+    let path = write(&folder, "Momo.txt", "Beppo");
+    let book = add(&mut library, &path);
+    set(&mut library, &book, json!({ "rating": 4, "removed": true }));
+    assert!(titles(&library, "").is_empty());
+
+    assert_eq!(add(&mut library, &path), book);
+    assert_eq!(titles(&library, ""), ["Momo"]);
+    assert_eq!(field(&library, &book, "rating"), 4);
+}
+
+#[test]
+fn a_taken_number_gives_the_next_one() {
+    let (folder, mut library) = new_library();
+    let other = json!({ "title": "Other", "file": "00" });
+    set(&mut library, "book:757190775", other);
+    let path = write(&folder, "Momo.txt", "Beppo");
+    assert_eq!(add(&mut library, &path), "book:757190776");
+
+    // "Aa" and "BB" have the same hash code in Java, 2112.
+    let list = write(&folder, "list.csv", "Title,Author\nAa,\nBB,\nAa,\n");
+    let books = library.import_csv(&list, &nothing).unwrap();
+    assert_eq!(books, ["book:2113", "book:2114", "book:2113"]);
+}
+
+#[test]
+fn uses_the_number_of_the_catalogue_unless_it_has_another_file() {
+    let (folder, mut library) = new_library();
+    let files = ["one", "two"].map(|name| write(&folder, &format!("{name}.txt"), name));
+    let find = |_: &str, _: &str, _: &str| found(7, "Momo", "Michael Ende");
+    let added = library.add(&files, &find).unwrap();
+    let added: Vec<_> = added.into_iter().map(Result::unwrap).collect();
+
+    assert_eq!(added[0], "work:7");
+    assert!(added[1].starts_with("book:"));
+    assert_eq!(titles(&library, "michael"), ["Momo"]);
+    assert!(library.undo().unwrap());
+    assert!(titles(&library, "").is_empty(), "all files are one step");
+}
+
+#[test]
+fn hostile_names_stay_inside_the_folder() {
+    let names = [
+        ("../../outside", "../.."),
+        ("/etc/passwd", "C:\\Windows"),
+        ("CON", "nul.txt"),
+        ("a\0b\n<>:\"|?*", ". ."),
+        ("", ""),
+        ("Ends with dots... ", "Jr."),
+        (&"ü".repeat(300), &"x".repeat(300)),
+    ];
+    let (folder, mut library) = new_library();
+    let books = folder.path().join("books").canonicalize().unwrap();
+
+    for (number, (title, author)) in names.into_iter().enumerate() {
+        let path = write(&folder, "in/book.txt", &number.to_string());
+        let find = |_: &str, _: &str, _: &str| found(number as u32 + 1, title, author);
+        let book = library.add(&[path], &find).unwrap().remove(0).unwrap();
+        let file = library.file(&book).unwrap().unwrap();
+
+        let inside: Vec<_> = file.strip_prefix(&books).unwrap().iter().collect();
+        assert_eq!(inside.len(), 2, "{file:?}");
+        for name in inside {
+            let name = name.to_str().unwrap();
+            let stem = name.split('.').next().unwrap().to_lowercase();
+            assert!(
+                !name.contains(['/', '\\', ':', '\0', '\n', '?', '*']),
+                "{name}"
+            );
+            assert!(!name.ends_with(['.', ' ']) && name.len() < 120, "{name}");
+            assert!(!["con", "nul", ""].contains(&stem.as_str()), "{name}");
+        }
+    }
+    let inside = fs::read_dir(folder.path()).unwrap();
+    let names = inside.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+    assert!(names.into_iter().all(|name| !name.contains("outside")));
+}
+
+#[test]
+fn files_with_the_same_name_do_not_replace_each_other() {
+    let (folder, mut library) = new_library();
+    let one = write(&folder, "one/Momo.txt", "one");
+    let two = write(&folder, "two/Momo.txt", "two");
+    let books = [add(&mut library, &one), add(&mut library, &two)];
+
+    let read = |book: &String| {
+        let path = library.file(book).unwrap().unwrap();
+        fs::read_to_string(path).unwrap()
+    };
+    assert_ne!(books[0], books[1]);
+    assert_eq!([read(&books[0]), read(&books[1])], ["one", "two"]);
+}
+
+#[test]
+fn imports_goodreads_and_exports_the_same() {
+    let (folder, mut library) = new_library();
+    let goodreads = "Book Id,Title,Author,ISBN,ISBN13,My Rating,Date Read,Date Added,\
+        Bookshelves,Exclusive Shelf,My Review,Private Notes\n\
+        1,\"Salt, Paper\",Ada Lindholm,\"=\"\"316148410X\"\"\",\"=\"\"\"\"\",4,\
+        2024/02/29,2023/12/31,\"read, Sea Side\",read,One<br/>two,\"=1+1\"\n\
+        2,Quiet,\"Weber, Jonas\",,,0,,,to-read,to-read,,\n\
+        3,,Nobody,,,0,,,,read,,\n4,Short\n";
+    let path = write(&folder, "goodreads.csv", goodreads);
+    let items = library.import_csv(&path, &nothing).unwrap();
+
+    assert_eq!(items.len(), 3);
+    let book = library.store.item(&items[0]).unwrap();
+    assert_eq!(book["isbn"], "9783161484100");
+    assert_eq!(
+        (&book["rating"], &book["shelf"]),
+        (&4.into(), &"Read".into())
+    );
+    assert_eq!(book["review"], "One\ntwo");
+    assert_eq!(book["list:sea side"], "Sea Side");
+    assert_eq!(library.lists().unwrap().len(), 1);
+    assert_eq!(field(&library, &items[1], "author"), "Weber");
+
+    let csv = library.export_csv().unwrap();
+    assert!(csv.contains("2024/02/29,2023/12/31,read,Sea Side"), "{csv}");
+    assert!(csv.contains(",'=1+1"), "{csv}");
+    let (other, mut copy) = new_library();
+    let path = write(&other, "shelf.csv", &csv);
+    assert_eq!(copy.import_csv(&path, &nothing).unwrap().len(), 3);
+    assert_eq!(copy.store.item(&items[0]).unwrap(), book);
+
+    library
+        .import_csv(&other.path().join("shelf.csv"), &nothing)
+        .unwrap();
+    assert_eq!(library.shelf().unwrap().books.len(), 3, "imported twice");
+}
+
+#[test]
+fn imports_storygraph() {
+    let (folder, mut library) = new_library();
+    let storygraph = "\u{feff}Title,Authors,Contributors,ISBN/UID,Format,Read Status,\
+        Date Added,Last Date Read,Dates Read,Star Rating,Review,Tags\n\
+        Tide,\"Mina Sato, Ivo Marin\",,9783161484100,paperback,did-not-finish,2024/01/02,\
+        ,,3.75,,\"sea, slow\"\n";
+    let path = write(&folder, "storygraph.csv", storygraph);
+    let find = |isbn: &str, _: &str, _: &str| {
+        (isbn == "9783161484100").then(|| found(9, "Tide", "Mina Sato"))?
+    };
+
+    assert_eq!(library.import_csv(&path, &find).unwrap(), ["work:9"]);
+    let book = library.store.item("work:9").unwrap();
+    assert_eq!(book["shelf"], "Abandoned");
+    assert_eq!(
+        (&book["rating"], &book["author"]),
+        (&4.into(), &"Mina Sato".into())
+    );
+    assert_eq!(library.lists().unwrap().len(), 2);
+
+    let path = write(&folder, "other.csv", "a,b\n1,2\n");
+    assert!(library.import_csv(&path, &nothing).is_err());
+}
+
+fn calibre(folder: &TempDir) -> PathBuf {
+    let root = folder.path().join("calibre");
+    fs::create_dir_all(root.join("Ada/Salt (1)")).unwrap();
+    fs::write(root.join("Ada/Salt (1)/Salt.epub"), "epub").unwrap();
+    fs::write(root.join("Ada/Salt (1)/Salt.pdf"), "pdf").unwrap();
+    fs::write(folder.path().join("secret.txt"), "secret").unwrap();
+    let database = Connection::open(root.join("metadata.db")).unwrap();
+    database
+        .execute_batch(
+            "CREATE TABLE books (id INTEGER PRIMARY KEY, title, path, timestamp);
+             CREATE TABLE authors (id INTEGER PRIMARY KEY, name);
+             CREATE TABLE books_authors_link (id INTEGER PRIMARY KEY, book, author);
+             CREATE TABLE tags (id INTEGER PRIMARY KEY, name);
+             CREATE TABLE books_tags_link (id INTEGER PRIMARY KEY, book, tag);
+             CREATE TABLE ratings (id INTEGER PRIMARY KEY, rating);
+             CREATE TABLE books_ratings_link (id INTEGER PRIMARY KEY, book, rating);
+             CREATE TABLE identifiers (id INTEGER PRIMARY KEY, book, type, val);
+             CREATE TABLE data (id INTEGER PRIMARY KEY, book, format, name);
+             INSERT INTO books VALUES
+                 (1, 'Salt', 'Ada/Salt (1)', '2024-01-02 03:04:05.678+00:00'),
+                 (2, 'Trap', '..', '0101-01-01 00:00:00+00:00');
+             INSERT INTO authors VALUES (1, 'Ada Lindholm'), (2, 'Weber| Jonas');
+             INSERT INTO books_authors_link VALUES (1, 1, 2), (2, 1, 1);
+             INSERT INTO tags VALUES (1, 'Sea');
+             INSERT INTO books_tags_link VALUES (1, 1, 1);
+             INSERT INTO ratings VALUES (1, 9);
+             INSERT INTO books_ratings_link VALUES (1, 1, 1);
+             INSERT INTO identifiers VALUES (1, 1, 'isbn', '978-3-16-148410-0');
+             INSERT INTO data VALUES
+                 (1, 1, 'PDF', 'Salt'), (2, 1, 'EPUB', 'Salt'), (3, 2, 'TXT', 'secret');",
+        )
+        .unwrap();
+    root
+}
+
+#[test]
+fn imports_calibre_without_changing_it() {
+    for copy in [false, true] {
+        let (folder, mut library) = new_library();
+        let root = calibre(&folder);
+        let database = fs::read(root.join("metadata.db")).unwrap();
+        let items = library.import_calibre(&root, copy, &nothing).unwrap();
+
+        let salt = library.store.item(&items[0]).unwrap();
+        assert_eq!(salt["author"], "Weber, Jonas, Ada Lindholm");
+        assert_eq!(
+            (&salt["rating"], &salt["list:sea"]),
+            (&5.into(), &"Sea".into())
+        );
+        assert_eq!(salt["added"], 1_704_164_645_000_i64);
+        assert_eq!(salt["isbn"], "9783161484100");
+
+        let file = library.file(&items[0]).unwrap().unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "epub");
+        assert_eq!(file.starts_with(root.canonicalize().unwrap()), !copy);
+        assert_eq!(field(&library, &items[1], "file"), Value::Null, "outside");
+
+        assert_eq!(
+            library.import_calibre(&root, copy, &nothing).unwrap(),
+            items
+        );
+        assert_eq!(library.shelf().unwrap().books.len(), 2);
+        assert!(root.join("Ada/Salt (1)/Salt.epub").exists());
+        assert_eq!(fs::read(root.join("metadata.db")).unwrap(), database);
+    }
+}
+
+#[test]
+fn json_has_everything_but_removed_items() {
+    let (_folder, mut library) = new_library();
+    set(
+        &mut library,
+        "work:1",
+        json!({ "title": "One", "rating": 3 }),
+    );
+    set(&mut library, "work:1", json!({ "rating": null }));
+    set(
+        &mut library,
+        "work:2",
+        json!({ "title": "Two", "removed": true }),
+    );
+
+    let exported: Value = serde_json::from_str(&library.export_json().unwrap()).unwrap();
+    assert_eq!(exported, json!({ "work:1": { "title": "One" } }));
+}
+
+#[test]
+fn json_has_all_items_of_a_large_library() {
+    let (_folder, mut library) = new_library();
+    let notes = "a".repeat(1 << 20);
+    for number in 1..=20 {
+        let book = json!({ "title": "Book", "notes": notes });
+        set(&mut library, &format!("work:{number}"), book);
+    }
+
+    let exported: Value = serde_json::from_str(&library.export_json().unwrap()).unwrap();
+    assert_eq!(exported.as_object().unwrap().len(), 20);
+}
