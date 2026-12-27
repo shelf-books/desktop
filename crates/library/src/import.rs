@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 use crate::{
-    Fields, Find, Library, fields,
+    Fields, Find, Library, Order, fields,
     files::{MAX_BOOK, Source, isbn13, read, sha256, text},
     list,
 };
@@ -135,7 +135,7 @@ impl Library {
     pub fn export_csv(&self) -> Result<String> {
         let mut writer = csv::Writer::from_writer(Vec::new());
         writer.write_record(COLUMNS)?;
-        for book in self.shelf()?.books {
+        for book in self.shelf(Order::Added)?.books {
             let fields = self.store.item(&book.item)?;
             let get = |name| text(&fields, name).unwrap_or_default().to_owned();
             let date = |name| fields.get(name).and_then(date_text).unwrap_or_default();

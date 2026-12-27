@@ -1,0 +1,83 @@
+// Copyright the Shelf contributors
+// SPDX-License-Identifier: MIT
+
+use anyhow::{Context, Result};
+use library::{Library, device_id, new_item};
+use std::{
+    fs::{self, DirEntry},
+    io,
+    path::{Path, PathBuf},
+};
+
+/// Where everything is on this computer.
+#[derive(Clone)]
+pub struct Folders {
+    /// The libraries and the key of this device, as `sync` expects them.
+    data: PathBuf,
+    /// Can be deleted at any time.
+    pub cache: PathBuf,
+    books: PathBuf,
+}
+
+impl Folders {
+    pub fn of_system() -> Result<Folders> {
+        let documents = dirs::document_dir().or_else(dirs::home_dir);
+        Ok(Folders {
+            data: dirs::data_local_dir()
+                .context("no data folder")?
+                .join("shelf"),
+            cache: dirs::cache_dir().context("no cache folder")?.join("shelf"),
+            books: documents.context("no home folder")?.join("Shelf"),
+        })
+    }
+
+    pub fn inside(folder: &Path) -> Folders {
+        let [data, cache, books] =
+            ["data", "cache", "books"].map(|name| folder.join(name));
+        Folders { data, cache, books }
+    }
+
+    pub fn open(&self) -> Result<Library> {
+        fs::create_dir_all(&self.data)?;
+        let device = device_id(&self.data)?;
+        let path = match self.library()? {
+            Some(path) => path,
+            // Random, so paired computers can tell their libraries apart.
+            None => {
+                let id = new_item("")?.replace(':', "");
+                self.data.join(id + ".db")
+            }
+        };
+        Library::open(&path, &self.books, &device)
+    }
+
+    fn library(&self) -> Result<Option<PathBuf>> {
+        let entries = fs::read_dir(&self.data)?.collect::<io::Result<Vec<_>>>()?;
+        let is_library = |path: &PathBuf| {
+            path.extension().is_some_and(|it| it == "db") && !path.ends_with("devices.db")
+        };
+        Ok(entries.iter().map(DirEntry::path).filter(is_library).min())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opens_the_same_library_as_the_same_device_again() {
+        let folder = tempfile::tempdir().unwrap();
+        let folders = Folders::inside(folder.path());
+        drop(folders.open().unwrap());
+        let path = folders.library().unwrap();
+        let device = device_id(&folders.data).unwrap();
+
+        drop(folders.open().unwrap());
+
+        assert!(path.is_some());
+        assert_eq!(folders.library().unwrap(), path);
+        assert_eq!(device_id(&folders.data).unwrap(), device);
+        let is_word = |it: char| it.is_ascii_alphanumeric() || it == '_';
+        assert!(device.chars().all(is_word), "the folder sync needs this");
+    }
+}

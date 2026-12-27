@@ -1,7 +1,7 @@
 // Copyright the Shelf contributors
 // SPDX-License-Identifier: MIT
 
-use library::{Change, Found, Library, list, new_item};
+use library::{Change, Cover, Found, Library, Order, find_books, list, new_item};
 use rusqlite::Connection;
 use serde_json::{Map, Value, json};
 use std::{
@@ -55,7 +55,7 @@ fn add(library: &mut Library, path: &Path) -> String {
 }
 
 fn titles(library: &Library, query: &str) -> Vec<String> {
-    let shelf = library.shelf().unwrap();
+    let shelf = library.shelf(Order::Added).unwrap();
     let found = shelf.search(query).into_iter();
     found
         .map(|index| shelf.books[index].title.clone())
@@ -156,17 +156,106 @@ fn undo_takes_back_one_step_after_the_other() {
 }
 
 #[test]
+fn undo_skips_what_changed_nothing_and_takes_steps_of_another() {
+    let (folder, mut library) = new_library();
+    set(&mut library, "work:1", json!({ "title": "One" }));
+    set(
+        &mut library,
+        "work:1",
+        json!({ "title": "One", "notes": null }),
+    );
+
+    let mut other = open(&folder);
+    set(&mut other, "work:2", json!({ "title": "Two" }));
+    set(&mut other, "work:3", json!({ "title": "Three" }));
+    library.take_steps(other);
+
+    assert_eq!(titles(&library, "").len(), 3);
+    assert!(library.undo().unwrap());
+    assert_eq!(titles(&library, ""), ["One"]);
+    assert!(library.undo().unwrap());
+    assert!(titles(&library, "").is_empty());
+}
+
+#[test]
+fn sorts_books_by_the_words_people_look_for() {
+    let (_folder, mut library) = new_library();
+    let books = [
+        ("élan", "Jonas Weber", "Read", 3),
+        ("Zoo", "Ende, Michael", "Reading", 1),
+        ("Dune", "Clara Novak, Ada Ahl", "", 2),
+    ];
+    for (number, (title, author, shelf, added)) in books.iter().enumerate() {
+        let fields = json!({
+            "title": title, "author": author, "shelf": shelf, "added": added
+        });
+        set(&mut library, &format!("work:{number}"), fields);
+    }
+
+    let sorted = |order| {
+        let books = library.shelf(order).unwrap().books.into_iter();
+        books.map(|book| book.title).collect::<Vec<_>>()
+    };
+    assert_eq!(sorted(Order::Added), ["élan", "Dune", "Zoo"]);
+    assert_eq!(sorted(Order::Title), ["Dune", "élan", "Zoo"]);
+    assert_eq!(sorted(Order::Author), ["Zoo", "Dune", "élan"]);
+    assert_eq!(sorted(Order::Shelf), ["Zoo", "élan", "Dune"]);
+}
+
+#[test]
+fn covers_never_leave_the_library() {
+    let (folder, mut library) = new_library();
+    let path = write(&folder, "One.txt", "text");
+    let book = add(&mut library, &path);
+    let foreign =
+        json!({ "cover": "../library.db", "coverUrl": "https://evil.example/" });
+    set(&mut library, &book, foreign);
+    assert!(matches!(
+        library.covers(&book).unwrap()[..],
+        [Cover::Book(_)]
+    ));
+
+    let fields = json!({ "language": "de-AT", "cover": "ab12" });
+    set(&mut library, "work:7", fields);
+    let covers = library.covers("work:7").unwrap();
+    let [Cover::Picture(_), Cover::Online(address)] = &covers[..] else {
+        panic!("the chosen picture comes first");
+    };
+    assert_eq!(address, "https://shlf.bid/book/7/de/320.avif");
+}
+
+#[test]
+fn finds_books_in_folders() {
+    let folder = TempDir::new().unwrap();
+    let deep = write(&folder, "books/a/One.EPUB", "");
+    write(&folder, "books/readme.txt", "");
+    let given = write(&folder, "Two.txt", "");
+
+    let found = find_books(&[folder.path().join("books"), given.clone()]);
+
+    assert_eq!(found, [deep, given]);
+}
+
+#[test]
 fn keeps_lists_positions_and_pages() {
     let (_folder, mut library) = new_library();
     let lists = [list(" Zum  Lesen, bald "), list("ÄRZTE")];
     let lists: Map<_, _> = lists.into_iter().collect();
     set(&mut library, "work:1", lists.into());
+    set(&mut library, "work:1", json!({ "title": "Momo" }));
     library
         .read_to("work:1", json!({ "page": 3, "pages": 9 }), 2)
         .unwrap();
     library
         .read_to("work:1", json!({ "page": 4, "pages": 9 }), 1)
         .unwrap();
+
+    let shelf = library.shelf(Order::Added).unwrap();
+    let is_on = |place| shelf.books[0].is_on(place);
+    assert_eq!(
+        ["", "list:ärzte", "list:sea"].map(is_on),
+        [true, true, false]
+    );
 
     let lists: Vec<_> = library.lists().unwrap().into_iter().collect();
     let expected = [
@@ -332,7 +421,11 @@ fn imports_goodreads_and_exports_the_same() {
     library
         .import_csv(&other.path().join("shelf.csv"), &nothing)
         .unwrap();
-    assert_eq!(library.shelf().unwrap().books.len(), 3, "imported twice");
+    assert_eq!(
+        library.shelf(Order::Added).unwrap().books.len(),
+        3,
+        "imported twice"
+    );
 }
 
 #[test]
@@ -421,7 +514,7 @@ fn imports_calibre_without_changing_it() {
             library.import_calibre(&root, copy, &nothing).unwrap(),
             items
         );
-        assert_eq!(library.shelf().unwrap().books.len(), 2);
+        assert_eq!(library.shelf(Order::Added).unwrap().books.len(), 2);
         assert!(root.join("Ada/Salt (1)/Salt.epub").exists());
         assert_eq!(fs::read(root.join("metadata.db")).unwrap(), database);
     }

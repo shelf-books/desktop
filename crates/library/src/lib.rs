@@ -11,9 +11,9 @@ mod import;
 mod shelf;
 
 pub use catalogue::{Author, Catalogue, Found};
-pub use files::Find;
-pub use shelf::{Book, Shelf};
-pub use sync::{Change, Store};
+pub use files::{Cover, Find, find_books};
+pub use shelf::{Book, Order, Shelf};
+pub use sync::{Change, Store, device_id};
 
 use anyhow::Result;
 use jiff::ZonedDateTime;
@@ -64,7 +64,12 @@ impl Library {
         })
     }
 
-    pub fn shelf(&self) -> Result<Shelf> {
+    /// Where the pictures are that were chosen as covers, named by their SHA-256.
+    pub fn picture_folder(&self) -> &Path {
+        &self.covers
+    }
+
+    pub fn shelf(&self, order: Order) -> Result<Shelf> {
         let removed = self.removed()?;
         let same = self.same()?;
         let fields = ["title", "author", "shelf", "added"];
@@ -75,31 +80,52 @@ impl Library {
             threads.map(|it| it.join().expect("reading does not panic"))
         });
         let (mut authors, mut shelves, mut added) = (authors?, shelves?, added?);
+        let mut lists = HashMap::<_, Vec<_>>::new();
+        for (item, field, _) in self.store.fields("list:")? {
+            lists.entry(item).or_default().push(field);
+        }
 
-        let mut shelf = Shelf::default();
+        let mut books = Vec::new();
         for (item, title) in titles? {
             let is_merged = same.contains_key(&item) && follow(&same, &item) != item;
             if !is_book(&item) || is_merged || removed.contains(&item) {
                 continue;
             }
-            shelf.push(Book {
+            books.push(Book {
                 title: into_text(title),
                 author: into_text(take(&mut authors, &item)),
                 shelf: into_text(take(&mut shelves, &item)),
                 added: take(&mut added, &item).as_i64().unwrap_or(0),
+                lists: lists.remove(&item).unwrap_or_default(),
                 item,
             });
         }
-        Ok(shelf)
+        Ok(Shelf::new(books, order))
     }
 
     /// Records what the user changed, as one step for `undo`.
     pub fn change(&mut self, changes: Vec<Change>) -> Result<()> {
         let before = changes.iter().map(|change| self.before(change));
-        let before = before.collect::<Result<_>>()?;
+        let before = before.collect::<Result<Vec<_>>>()?;
+        let is_new = |(old, new): (&Change, &Change)| {
+            let is_same = |(name, value)| old.set.get(name) == Some(value);
+            !new.set.iter().all(is_same)
+        };
+        let has_changed = before.iter().zip(&changes).any(is_new);
         self.store.set(changes)?;
-        self.undo.push(before);
+        if has_changed {
+            self.undo.push(before);
+        }
         Ok(())
+    }
+
+    /// Makes all that `other`, the same library opened a second time, changed one step
+    /// for `undo` here. So a long import does not block this one.
+    pub fn take_steps(&mut self, other: Library) {
+        let step: Vec<_> = other.undo.into_iter().flatten().collect();
+        if !step.is_empty() {
+            self.undo.push(step);
+        }
     }
 
     /// Takes back the last step of this session. Returns false if there is none.
@@ -173,18 +199,10 @@ impl Library {
 
     /// The names of all lists by their field.
     pub fn lists(&self) -> Result<BTreeMap<String, String>> {
-        let mut lists = BTreeMap::new();
-        for fields in self.everything()?.into_values() {
-            let names = fields
-                .into_iter()
-                .filter(|(key, _)| key.starts_with("list:"));
-            for (key, (_, name)) in names {
-                if let Value::String(name) = name {
-                    lists.insert(key, name);
-                }
-            }
-        }
-        Ok(lists)
+        let lists = self.store.fields("list:")?.into_iter();
+        Ok(lists
+            .map(|(_, field, name)| (field, into_text(name)))
+            .collect())
     }
 
     /// Makes two books one. What `into` does not know yet is taken from `book`.

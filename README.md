@@ -4,9 +4,18 @@
 
 A fast, native book app for Windows, Linux and macOS. No account, no ads, no tracking.
 
+<p align="center">
+<picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/library_dark.webp"><img src=".github/assets/library_light.webp" width="100%" alt="All books as covers, with the details of the chosen one beside them"></picture>
+</p>
+
+<p align="center">
+<picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/table_dark.webp"><img src=".github/assets/table_light.webp" width="100%" alt="The same books as a table with author, shelf and date"></picture>
+</p>
+
 > [!NOTE]
-> Shelf for desktop is a prototype with invented books. There is nothing to download yet. To read on your
-> phone today, use [Shelf for Android](https://github.com/shelf-books/android).
+> Shelf for desktop is in development: it keeps a library, but cannot open books yet, and
+> there is nothing to download. To read on your phone today, use
+> [Shelf for Android](https://github.com/shelf-books/android).
 
 ## What it will do
 

@@ -69,6 +69,12 @@ pub struct Device {
     pub clock_off: bool,
 }
 
+/// The name of this device in all libraries of a folder: its public key.
+pub fn device_id(directory: &Path) -> Result<String> {
+    let devices = Devices::open(&directory.join("devices.db"))?;
+    Ok(devices.key()?.public().to_string())
+}
+
 /// Keeps the libraries in a folder the same as on all paired devices. Functions that wait
 /// block, until `stop` ends them.
 pub struct Sync {
