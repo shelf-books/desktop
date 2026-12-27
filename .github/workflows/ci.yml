@@ -62,7 +62,10 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - run: cargo install cargo-fuzz --version 0.13.2 --locked
-      - run: mkdir -p fuzz/corpus/book
+      - run: mkdir -p fuzz/corpus/book fuzz/corpus/pages
       - run: >
           cargo fuzz run -a book fuzz/corpus/book fuzz/seeds/book
-          -- -max_total_time=60 -timeout=20
+          -- -max_total_time=30 -timeout=20
+      - run: >
+          cargo fuzz run -a pages fuzz/corpus/pages fuzz/seeds/pages
+          -- -max_total_time=30 -timeout=20

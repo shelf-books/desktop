@@ -9,7 +9,8 @@ use crate::{
     follow, is_book,
     shelf::plain,
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
+use formats::Content;
 use rusqlite::{Connection, params};
 use sanitize_filename::{Options, sanitize_with_options};
 use serde_json::{Value, json};
@@ -25,6 +26,8 @@ use tempfile::NamedTempFile;
 use walkdir::{DirEntry, WalkDir};
 
 pub(crate) const MAX_BOOK: u64 = 512 * 1024 * 1024;
+/// Most text and HTML files in folders are no books.
+const BOOKS: [&str; 8] = ["azw", "azw3", "cbz", "docx", "epub", "fb2", "mobi", "pdf"];
 /// Windows allows 260 characters for the whole path.
 const MAX_NAME: usize = 100;
 
@@ -60,22 +63,26 @@ impl Cover {
             Cover::Book(path) => {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
                 let book = formats::open(read(path, MAX_BOOK)?, &name)?;
-                book.cover.context("The book has no cover")
+                match (book.cover, book.content) {
+                    (Some(cover), _) => Ok(cover),
+                    (None, Content::Pages(pages)) => pages.cover(),
+                    (None, Content::Text(_)) => bail!("The book has no cover"),
+                }
             }
         }
     }
 }
 
-/// The files, and all EPUB files inside of the folders.
+/// The files, and all files of books inside of the folders.
 pub fn find_books(paths: &[PathBuf]) -> Vec<PathBuf> {
-    let is_epub = |path: &Path| {
+    let is_book = |path: &Path| {
         let extension = path.extension().unwrap_or_default();
-        extension.eq_ignore_ascii_case("epub")
+        BOOKS.iter().any(|it| extension.eq_ignore_ascii_case(it))
     };
     let entries = paths.iter().flat_map(WalkDir::new).flatten();
     let files = entries.filter(|entry| {
         let is_given = entry.depth() == 0;
-        entry.file_type().is_file() && (is_given || is_epub(entry.path()))
+        entry.file_type().is_file() && (is_given || is_book(entry.path()))
     });
     files.map(DirEntry::into_path).collect()
 }

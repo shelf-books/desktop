@@ -7,6 +7,7 @@ use percent_encoding::percent_decode_str;
 use quick_xml::escape::{resolve_html5_entity, unescape_with};
 use quick_xml::events::{BytesRef, BytesStart, Event};
 use quick_xml::reader::Reader;
+use std::ops::Range;
 
 const MAX_DEPTH: usize = 100;
 const MAX_ELEMENTS: usize = 1_000_000;
@@ -30,6 +31,14 @@ pub struct Element {
 }
 
 impl Element {
+    pub fn named(name: &str, attributes: &[(&str, &str)]) -> Self {
+        let own = |(key, value): &(&str, &str)| (key.to_string(), value.to_string());
+        Self {
+            name: name.into(),
+            attributes: attributes.iter().map(own).collect(),
+        }
+    }
+
     fn new(tag: &BytesStart) -> Self {
         let attributes = tag
             .html_attributes()
@@ -52,6 +61,10 @@ impl Element {
     pub fn get(&self, name: &str) -> Option<&str> {
         let found = self.attributes.iter().find(|(key, _)| key == name);
         found.map(|(_, value)| value.as_str())
+    }
+
+    pub fn set(&mut self, name: &str, value: String) {
+        self.attributes.insert(0, (name.into(), value));
     }
 
     pub fn has(&self, name: &str, word: &str) -> bool {
@@ -99,7 +112,8 @@ pub fn read(source: &str, mut visit: impl FnMut(Node)) -> Result<()> {
                     visit(Node::Close);
                     continue;
                 }
-                if name == "script" || name == "style" {
+                let has_prefix = tag.name().as_ref().contains(':');
+                if !has_prefix && (name == "script" || name == "style") {
                     rest = &rest[reader.buffer_position() as usize..];
                     let end = rest.find(&format!("</{}", tag.name().as_ref()));
                     let (raw, after) = rest.split_at(end.unwrap_or(rest.len()));
@@ -115,6 +129,74 @@ pub fn read(source: &str, mut visit: impl FnMut(Node)) -> Result<()> {
 
     open.iter().for_each(|_| visit(Node::Close));
     Ok(())
+}
+
+pub struct Item {
+    pub element: Element,
+    pub depth: usize,
+    text: Range<usize>,
+}
+
+/// A small XML file: all elements in their order, and the text of all.
+#[derive(Default)]
+pub struct Document {
+    pub items: Vec<Item>,
+    text: String,
+}
+
+impl Document {
+    pub fn read(source: &str) -> Result<Self> {
+        let mut document = Self::default();
+        let mut open = Vec::new();
+        read(source, |node| match node {
+            Node::Open(element) => {
+                let start = document.text.len();
+                open.push(document.items.len());
+                document.items.push(Item {
+                    element,
+                    depth: open.len(),
+                    text: start..start,
+                });
+            }
+            Node::Text(text) => document.text.push_str(text),
+            Node::Close => {
+                let item = open.pop().and_then(|index| document.items.get_mut(index));
+                item.into_iter()
+                    .for_each(|item| item.text.end = document.text.len());
+            }
+        })?;
+        Ok(document)
+    }
+
+    pub fn all(&self, name: &str) -> impl Iterator<Item = &Element> {
+        self.items
+            .iter()
+            .map(|item| &item.element)
+            .filter(move |it| it.name == name)
+    }
+
+    pub fn text(&self, item: &Item) -> String {
+        let words: Vec<_> = self.text[item.text.clone()].split_whitespace().collect();
+        words.join(" ")
+    }
+
+    /// Everything as written, with all white space.
+    pub fn raw(&self, item: &Item) -> &str {
+        &self.text[item.text.clone()]
+    }
+
+    pub fn text_of(&self, name: &str) -> String {
+        let item = self.items.iter().find(|item| item.element.name == name);
+        item.map(|item| self.text(item)).unwrap_or_default()
+    }
+
+    /// The elements inside of the one at `index`.
+    pub fn inside(&self, index: usize) -> &[Item] {
+        let items = &self.items[index + 1..];
+        let depth = self.items[index].depth;
+        let end = items.iter().position(|item| item.depth <= depth);
+        &items[..end.unwrap_or(items.len())]
+    }
 }
 
 fn tolerant(source: &str) -> Reader<&[u8]> {

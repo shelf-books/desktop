@@ -6,8 +6,10 @@ What changed for people who use Shelf for desktop.
 
 There is no release yet. What the first one will have:
 
-- **Library**: add EPUB and text files by a button or by dropping files and folders, search
-  while typing, see all books as covers or as a table, sort them, and undo every step.
+- **Library**: add books by a button or by dropping files and folders, search while typing,
+  see all books as covers or as a table, sort them, and undo every step.
+- **Formats**: EPUB, FB2, MOBI, AZW3, DOCX, HTML, plain text, PDF and CBZ. Copy-protected
+  books cannot be opened, and Shelf says so.
 - **Reader**: real pages, two in a wide window, turned by click, wheel or key. Table of
   contents, search, highlights with notes, bookmarks, and your choice of font, size, spacing,
   width and page colour. A book opens where you stopped.

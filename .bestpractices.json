@@ -160,7 +160,7 @@
   "dynamic_analysis_enable_assertions_status": "Met",
   "dynamic_analysis_enable_assertions_justification": "Fuzzing runs with debug assertions and overflow checks: https://github.com/shelf-books/desktop/blob/main/.github/workflows/ci.yml",
   "dynamic_analysis_fixed_status": "N/A",
-  "dynamic_analysis_fixed_justification": "Fuzzing has found no vulnerability so far: https://github.com/shelf-books/desktop/blob/main/.github/workflows/ci.yml",
+  "dynamic_analysis_fixed_justification": "All that fuzzing found was fixed before the change was merged: https://github.com/shelf-books/desktop/blob/main/.github/workflows/ci.yml",
   "dco_status": "Unmet",
   "dco_justification": "Contributors do not sign a DCO or CLA yet.",
   "governance_status": "Met",

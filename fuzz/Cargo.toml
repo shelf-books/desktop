@@ -4,6 +4,9 @@ version = "0.0.0"
 edition = "2024"
 publish = false
 
+# On its own, also in a worktree inside of another one.
+[workspace]
+
 [package.metadata]
 cargo-fuzz = true
 
@@ -15,5 +18,11 @@ zip = { version = "9.10", default-features = false }
 [[bin]]
 name = "book"
 path = "fuzz_targets/book.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "pages"
+path = "fuzz_targets/pages.rs"
 test = false
 bench = false

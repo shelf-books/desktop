@@ -1,4 +1,4 @@
-<container/>~<package><manifest>
+e<container/>~<package><manifest>
 <item id="n" href="contents.xhtml" media-type="application/x-dtbncx+xml"/>
 <item id="c" href="text.xhtml"/></manifest><spine><itemref idref="c"/></spine>
 <guide><reference type="cover" href="text.xhtml"/></guide></package>~

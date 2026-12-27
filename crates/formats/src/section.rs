@@ -5,9 +5,13 @@ use crate::Place;
 use crate::css::{self, Names, Rule};
 use crate::markup::{self, Element, Node, resolve, target};
 use anyhow::Result;
-use std::{mem::take, ops::Range, sync::Arc};
+use std::{collections::HashSet, mem::take, ops::Range, sync::Arc};
 
 const MAX_STYLESHEETS: usize = 50;
+/// How many bytes of counted characters a part of a book that is one file has at least.
+const SECTION_LENGTH: usize = 40_000;
+/// A part without headings can be longer by this factor.
+const LONGEST_SECTION: usize = 4;
 
 const BLOCKS: &str = "\
     address article aside blockquote body caption center dd details div dl dt \
@@ -15,7 +19,7 @@ const BLOCKS: &str = "\
     img legend li main menu nav ol p pre section summary table tbody td tfoot th \
     thead tr";
 const NEVER_SHOWN: &str = "\
-    annotation audio datalist desc metadata rp template title video";
+    annotation audio datalist desc head metadata rp template title video";
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Kind {
@@ -280,6 +284,9 @@ pub(crate) struct Builder {
     ids: Vec<String>,
     page_break: bool,
     parts: Vec<(Vec<Block>, Vec<Run>)>,
+    is_whole: bool,
+    /// Where the current part starts in `counted`.
+    part_start: usize,
 }
 
 /// Reads one file of a book. `load` gives the text of the stylesheets it asks for.
@@ -290,41 +297,93 @@ pub(crate) fn read(
     load: impl Fn(&str) -> Option<String>,
 ) -> Result<Section> {
     let mut builder = Builder::default();
-    let mut stylesheets = 0;
-    markup::read(source, |node| match node {
-        Node::Open(element) => {
-            let is_stylesheet =
-                element.name == "link" && element.has("rel", "stylesheet");
-            if is_stylesheet && stylesheets < MAX_STYLESHEETS {
-                stylesheets += 1;
-                let link = element.get("href").unwrap_or_default();
-                builder.add_rules(&load(&resolve(path, link)).unwrap_or_default());
-            }
-            builder.open(&element, path);
-        }
-        Node::Text(text) => builder.text(text),
-        Node::Close => builder.close(),
-    })?;
+    builder.read(source, path, load, |_, _| {})?;
     Ok(builder.finish(number).remove(0))
 }
 
+/// Reads a book that is one file. `prepare` turns its elements into those of HTML.
+pub(crate) fn read_whole(
+    source: &str,
+    load: impl Fn(&str) -> Option<String>,
+    prepare: impl Fn(&Builder, &mut Element),
+) -> Result<Vec<Section>> {
+    let mut builder = Builder::whole();
+    builder.read(source, "", load, prepare)?;
+    Ok(builder.finish(0))
+}
+
 impl Builder {
+    /// For a book that is one file, which becomes many sections.
+    pub fn whole() -> Self {
+        Self {
+            is_whole: true,
+            ..Self::default()
+        }
+    }
+
+    fn read(
+        &mut self,
+        source: &str,
+        path: &str,
+        load: impl Fn(&str) -> Option<String>,
+        prepare: impl Fn(&Self, &mut Element),
+    ) -> Result<()> {
+        let mut stylesheets = HashSet::new();
+        markup::read(source, |node| match node {
+            Node::Open(mut element) => {
+                prepare(self, &mut element);
+                let link = element.get("href").unwrap_or_default();
+                let is_new = element.name == "link"
+                    && element.has("rel", "stylesheet")
+                    && stylesheets.len() < MAX_STYLESHEETS
+                    && stylesheets.insert(resolve(path, link));
+                if is_new {
+                    self.add_rules(&load(&resolve(path, link)).unwrap_or_default());
+                }
+                self.open(&element, path);
+            }
+            Node::Text(text) => self.text(text),
+            Node::Close => self.close(),
+        })
+    }
+
+    /// How many of the open elements have this name.
+    pub fn count(&self, name: &str) -> usize {
+        let names = self.frames.iter().map(|frame| &frame.names.tag);
+        names.filter(|tag| *tag == name).count()
+    }
+
+    pub fn parent(&self) -> &str {
+        self.frames.last().map_or("", |frame| &frame.names.tag)
+    }
+
     pub fn image(&mut self, path: String, description: String) {
         self.push(Kind::Image { path, description }, String::new(), Vec::new());
     }
 
     /// Starts a new section of the same file.
-    pub fn cut(&mut self) {
+    fn cut(&mut self) {
         self.flush();
-        if let Some(last) = self.blocks.last_mut() {
-            last.ids.append(&mut self.ids);
-        }
+        self.part_start = self.counted.len();
         self.parts
             .push((take(&mut self.blocks), take(&mut self.runs)));
     }
 
+    /// Starts a new section if this one is long enough.
+    pub fn cut_if_long(&mut self, is_good_place: bool) {
+        let factor = if is_good_place { 1 } else { LONGEST_SECTION };
+        let length = self.counted.len() - self.part_start;
+        if self.is_whole && length > factor * SECTION_LENGTH {
+            self.cut();
+        }
+    }
+
     /// All sections of the file, numbered from `first`. There is at least one.
     pub fn finish(mut self, first: usize) -> Vec<Section> {
+        self.flush();
+        if let Some(last) = self.blocks.last_mut() {
+            last.ids.append(&mut self.ids);
+        }
         self.cut();
         let counted: Arc<str> = self.counted.into();
         let parts = self.parts.into_iter().zip(first..);
@@ -350,7 +409,7 @@ impl Builder {
         self.rules.sort_by_key(|rule| rule.weight);
     }
 
-    fn open(&mut self, element: &Element, path: &str) {
+    pub fn open(&mut self, element: &Element, path: &str) {
         let name = element.name.as_str();
         let id = element
             .get("id")
@@ -385,6 +444,8 @@ impl Builder {
         } else {
             if look.is_block || is_picture {
                 self.flush();
+                let is_chapter = look.breaks_before || ["h1", "h2", "h3"].contains(&name);
+                self.cut_if_long(is_chapter);
             }
             look.kind = self.kind_of(name, parent.kind.clone());
         }
@@ -424,7 +485,7 @@ impl Builder {
         }
     }
 
-    fn close(&mut self) {
+    pub fn close(&mut self) {
         let look = self.look();
         let is_row = self
             .frames
@@ -478,6 +539,9 @@ impl Builder {
 
     fn line_feed(&mut self) {
         if !self.text.is_empty() && !self.text.ends_with('\t') {
+            if self.text.ends_with(' ') {
+                self.text.pop();
+            }
             self.text.push('\n');
         }
     }

@@ -3,34 +3,78 @@
 
 //! Opens books from memory. Nothing here touches the disk or the network.
 
+mod archive;
 mod css;
+mod docx;
 mod epub;
+mod fiction_book;
+mod html;
+mod kindle;
 mod markup;
+mod mobi;
+mod pages;
+mod pdf;
 mod section;
 
+pub use image::RgbaImage;
+pub use pages::{PagePosition, Pages, picture};
 pub use section::{Align, Block, Kind, Section, Span, Style};
 
 use anyhow::{Context, Result, bail, ensure};
+use archive::Archive;
 use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
-use encoding_rs::Encoding;
+use encoding_rs::{Encoding, UTF_8};
 use section::Builder;
 use serde::{Deserialize, Serialize};
-use std::ops::Range;
+use std::{error::Error, fmt, ops::Range};
 
 const MAX_FILE: u64 = 64 * 1024 * 1024;
-const SECTION_LENGTH: usize = 50_000;
+/// The start of books for newer Kindles that are encrypted.
+const PROTECTED_KINDLE: &[u8] = b"\xeaDRMION\xee";
 const LONGEST_WRAPPED_LINE: usize = 100;
 const QUOTE_LENGTH: usize = 32;
+
+/// The book needs a key or password. Found with `error.is::<Protected>()`.
+#[derive(Debug)]
+pub struct Protected;
+
+impl fmt::Display for Protected {
+    fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        formatter.write_str("The book is copy-protected or needs a password")
+    }
+}
+
+impl Error for Protected {}
 
 pub struct Book {
     pub title: String,
     pub author: String,
     pub language: String,
     pub isbn: String,
+    /// Not decoded. A PDF has none, there `Pages::cover` draws the first page.
     pub cover: Option<Vec<u8>>,
     /// Whether pages are turned from right to left.
     pub right_to_left: bool,
-    pub text: Text,
+    pub content: Content,
+}
+
+pub enum Content {
+    Text(Text),
+    Pages(Pages),
+}
+
+impl Book {
+    fn new(content: Content) -> Self {
+        Self {
+            title: String::new(),
+            author: String::new(),
+            language: String::new(),
+            isbn: String::new(),
+            cover: None,
+            right_to_left: false,
+            content,
+        }
+    }
 }
 
 pub struct Text {
@@ -56,11 +100,13 @@ pub struct Chapter {
     pub target: String,
 }
 
+type Pictures = Box<dyn Fn(&str) -> Result<Vec<u8>> + Send + Sync>;
+
 enum Source {
     /// Each section is a file of its own.
-    Archive(epub::Archive),
+    Archive(Archive),
     /// All sections are parts of the same file.
-    Whole(Vec<Section>),
+    Whole(Vec<Section>, Pictures),
 }
 
 /// A position that means the same on every device.
@@ -84,11 +130,20 @@ pub struct Place {
 pub fn open(bytes: Vec<u8>, name: &str) -> Result<Book> {
     let (stem, extension) = name.rsplit_once('.').unwrap_or((name, ""));
     let mut book = if bytes.starts_with(b"PK") {
-        epub::open(bytes)?
-    } else if ["txt", "text"].contains(&extension.to_lowercase().as_str()) {
-        open_text(&bytes)?
+        open_archive(Archive::open(bytes)?)?
+    } else if pdf::is_pdf(&bytes) {
+        pdf::open(bytes)?
+    } else if mobi::is_mobi(&bytes) {
+        mobi::open(bytes)?
     } else {
-        bail!("Shelf cannot read this kind of file");
+        ensure!(!bytes.starts_with(PROTECTED_KINDLE), Protected);
+        ensure!(bytes.len() as u64 <= MAX_FILE, "The file is too large");
+        match extension.to_lowercase().as_str() {
+            "txt" | "text" => open_text(&bytes),
+            "fb2" => fiction_book::open(&decode_markup(&bytes))?,
+            "html" | "htm" | "xhtml" => html::open(&bytes)?,
+            _ => bail!("Shelf cannot read this kind of file"),
+        }
     };
 
     if book.title.is_empty() {
@@ -97,48 +152,66 @@ pub fn open(bytes: Vec<u8>, name: &str) -> Result<Book> {
     Ok(book)
 }
 
-fn open_text(bytes: &[u8]) -> Result<Book> {
-    ensure!(bytes.len() as u64 <= MAX_FILE, "The file is too large");
+fn open_archive(archive: Archive) -> Result<Book> {
+    let find = |end: &str| archive.names().find(|name| name.ends_with(end));
+    if find("META-INF/container.xml")
+        .or_else(|| find(".opf"))
+        .is_some()
+    {
+        return epub::open(archive);
+    }
+    if archive.size(docx::DOCUMENT).is_some() {
+        return docx::open(archive);
+    }
+    if let Some(path) = find(".fb2") {
+        return fiction_book::open(&archive.text(&path)?);
+    }
+    pages::open_comic(archive)
+}
+
+fn open_text(bytes: &[u8]) -> Book {
     let text = decode(bytes, guess_encoding);
     let is_wrapped = text
         .lines()
         .all(|it| it.chars().count() <= LONGEST_WRAPPED_LINE);
 
-    let mut builder = Builder::default();
-    let mut length = 0;
+    let mut builder = Builder::whole();
     for line in text.lines() {
         let is_new =
             !is_wrapped || line.is_empty() || line.starts_with(char::is_whitespace);
         if is_new {
             builder.flush();
-        }
-        if is_new && length > SECTION_LENGTH {
-            builder.cut();
-            length = 0;
+            builder.cut_if_long(true);
         }
         builder.text(line);
         builder.text("\n");
-        length += line.len();
+    }
+    Book::new(Text::whole(builder.finish(0), Vec::new(), no_pictures()))
+}
+
+fn no_pictures() -> Pictures {
+    Box::new(|_| bail!("The book has no pictures"))
+}
+
+/// Gives every heading an id, so that a table of contents can lead to it.
+fn list_headings(sections: &mut [Section]) -> Vec<Chapter> {
+    let mut chapters: Vec<Chapter> = Vec::new();
+    for block in sections.iter_mut().flat_map(|section| &mut section.blocks) {
+        let Kind::Heading(level) = block.kind else {
+            continue;
+        };
+        let id = format!("shelf-heading-{}", chapters.len());
+        chapters.push(Chapter {
+            title: block.text.replace('\n', " "),
+            depth: level.into(),
+            target: format!("#{id}"),
+        });
+        block.ids.push(id);
     }
 
-    let sections = builder.finish(0);
-    let files = sections.iter().map(|it| {
-        let size = it.blocks.iter().map(|block| block.text.len() as u64).sum();
-        (String::new(), size)
-    });
-    Ok(Book {
-        title: String::new(),
-        author: String::new(),
-        language: String::new(),
-        isbn: String::new(),
-        cover: None,
-        right_to_left: false,
-        text: Text {
-            sections: with_parts(files.collect()),
-            contents: Vec::new(),
-            source: Source::Whole(sections),
-        },
-    })
+    let highest = chapters.iter().map(|it| it.depth).min().unwrap_or_default();
+    chapters.iter_mut().for_each(|it| it.depth -= highest);
+    chapters
 }
 
 /// Adds the share of the book to the path and size of each section.
@@ -166,6 +239,25 @@ fn decode(bytes: &[u8], fallback: fn(&[u8]) -> &'static Encoding) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
+/// Reads XML and HTML.
+fn decode_markup(bytes: &[u8]) -> String {
+    decode(bytes, |bytes| declared_encoding(bytes).unwrap_or(UTF_8))
+}
+
+fn declared_encoding(bytes: &[u8]) -> Option<&'static Encoding> {
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(1024)]);
+    let (_, after) = head
+        .split_once("encoding=")
+        .or(head.split_once("charset="))?;
+    let label = after.trim_start_matches(['"', '\'']);
+    Encoding::for_label(
+        label
+            .split(['"', '\'', ' ', ';', '>', '?'])
+            .next()?
+            .as_bytes(),
+    )
+}
+
 fn guess_encoding(bytes: &[u8]) -> &'static Encoding {
     let mut detector = EncodingDetector::new(Iso2022JpDetection::Deny);
     detector.feed(bytes, true);
@@ -173,13 +265,33 @@ fn guess_encoding(bytes: &[u8]) -> &'static Encoding {
 }
 
 impl Text {
+    /// A book that is one file. Without `contents` its headings are used.
+    fn whole(
+        mut sections: Vec<Section>,
+        contents: Vec<Chapter>,
+        pictures: Pictures,
+    ) -> Content {
+        let files = sections.iter().map(|it| {
+            let size = it.blocks.iter().map(|block| block.text.len() as u64).sum();
+            (String::new(), size)
+        });
+        Content::Text(Self {
+            sections: with_parts(files.collect()),
+            contents: match contents.is_empty() {
+                true => list_headings(&mut sections),
+                false => contents,
+            },
+            source: Source::Whole(sections, pictures),
+        })
+    }
+
     pub fn section(&self, number: usize) -> Result<Section> {
         match &self.source {
             Source::Archive(archive) => {
                 let info = self.sections.get(number).context("No such section")?;
                 archive.section(&info.path, number)
             }
-            Source::Whole(sections) => {
+            Source::Whole(sections, _) => {
                 sections.get(number).cloned().context("No such section")
             }
         }
@@ -189,33 +301,32 @@ impl Text {
     pub fn image(&self, path: &str) -> Result<Vec<u8>> {
         match &self.source {
             Source::Archive(archive) => archive.bytes(path),
-            Source::Whole(_) => bail!("The book has no pictures"),
+            Source::Whole(_, pictures) => pictures(path),
         }
     }
 
     /// Where a link or an entry of the table of contents leads to.
     pub fn follow(&self, target: &str) -> Option<Place> {
         let (path, id) = target.split_once('#').unwrap_or((target, ""));
-        let number = self
-            .sections
-            .iter()
-            .position(|section| section.path == path)?;
-        let start = Place {
-            section: number,
-            ..Place::default()
+        let numbers = 0..self.sections.len();
+        let mut numbers = numbers.filter(|number| self.sections[*number].path == path);
+        let place = |section, block| Place {
+            section,
+            block,
+            byte: 0,
         };
+        let first = place(numbers.clone().next()?, 0);
         if id.is_empty() {
-            return Some(start);
+            return Some(first);
         }
 
-        let blocks = self.section(number).ok()?.blocks;
-        let block = blocks
-            .iter()
-            .position(|block| block.ids.iter().any(|it| it == id));
-        Some(Place {
-            block: block.unwrap_or(0),
-            ..start
-        })
+        let found = numbers.find_map(|number| {
+            let blocks = self.section(number).ok()?.blocks;
+            let mut blocks = blocks.iter();
+            let block = blocks.position(|block| block.ids.iter().any(|it| it == id))?;
+            Some(place(number, block))
+        });
+        found.or(Some(first))
     }
 
     pub fn position(&self, section: &Section, block: usize, byte: usize) -> Position {
@@ -252,7 +363,7 @@ impl Text {
     fn find_in_book(&self, position: &Position) -> Option<Place> {
         let files = match &self.source {
             Source::Archive(_) => self.sections.len(),
-            Source::Whole(_) => 1,
+            Source::Whole(..) => 1,
         };
         let found = (0..files).filter_map(|number| {
             let section = self.section(number).ok()?;
@@ -283,7 +394,7 @@ impl Text {
     fn file_part(&self, section: &Section) -> Range<f64> {
         match &self.source {
             Source::Archive(_) => self.sections[section.number].part.clone(),
-            Source::Whole(_) => 0.0..1.0,
+            Source::Whole(..) => 0.0..1.0,
         }
     }
 
@@ -304,7 +415,7 @@ impl Text {
     fn place(&self, section: &Section, byte: usize) -> Place {
         let sections = match &self.source {
             Source::Archive(_) => std::slice::from_ref(section),
-            Source::Whole(sections) => sections,
+            Source::Whole(sections, _) => sections,
         };
         let place = sections.iter().find_map(|section| section.place_of(byte));
         place.unwrap_or_else(|| sections[sections.len() - 1].end())

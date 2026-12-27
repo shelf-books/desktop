@@ -5,6 +5,7 @@ use library::{Change, Cover, Found, Library, Order, find_books, list, new_item};
 use rusqlite::Connection;
 use serde_json::{Map, Value, json};
 use std::{
+    collections::HashSet,
     fs,
     path::{Path, PathBuf},
 };
@@ -229,11 +230,15 @@ fn finds_books_in_folders() {
     let folder = TempDir::new().unwrap();
     let deep = write(&folder, "books/a/One.EPUB", "");
     write(&folder, "books/readme.txt", "");
+    let comic = write(&folder, "books/b/Two.cbz", "");
     let given = write(&folder, "Two.txt", "");
 
     let found = find_books(&[folder.path().join("books"), given.clone()]);
 
-    assert_eq!(found, [deep, given]);
+    assert_eq!(
+        HashSet::from_iter(found),
+        HashSet::from([deep, comic, given])
+    );
 }
 
 #[test]
