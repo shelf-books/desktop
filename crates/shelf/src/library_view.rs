@@ -285,6 +285,11 @@ impl LibraryView {
             let opened = work.await;
             view.update_in(cx, |view, window, cx| match opened {
                 Ok((request, opened)) => {
+                    let item = request.item.clone();
+                    let start = move |library: &mut Library| library.start_reading(&item);
+                    view.ask(window, cx, start, |view, (), window, cx| {
+                        view.reload(window, cx);
+                    });
                     let librarian = view.librarian.clone();
                     let reader = cx.new(|cx| {
                         Reader::new(request, opened, librarian, look_file, window, cx)

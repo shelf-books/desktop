@@ -13,6 +13,7 @@ use gpui::{
     div, prelude::*, px,
 };
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
+use library::put_on;
 use serde_json::{Map, Value, json};
 
 pub const DETAILS_WIDTH: f32 = 320.0;
@@ -124,26 +125,10 @@ impl Details {
         value.unwrap_or_default()
     }
 
-    /// Moving a book to another shelf also dates it, and reading it again keeps when it
-    /// was read before. The app for Android does the same.
     fn put_on(&self, shelf: &str) -> Value {
-        if self.text("shelf") == shelf {
-            return json!({ "shelf": null });
-        }
-        let now = Timestamp::now().as_millisecond();
-        let started = self.fields.get("started").cloned().unwrap_or(json!(0));
-        let finished = self.fields.get("finished").and_then(Value::as_i64);
-        match (shelf, finished) {
-            ("Reading", Some(finished)) => json!({
-                "shelf": shelf,
-                "started": now,
-                "finished": null,
-                "page": null,
-                format!("read:{finished}"): started,
-            }),
-            ("Reading", None) => json!({ "shelf": shelf, "started": now }),
-            ("Read", _) => json!({ "shelf": shelf, "finished": now }),
-            _ => json!({ "shelf": shelf }),
+        match self.text("shelf") == shelf {
+            true => json!({ "shelf": null }),
+            false => put_on(&self.fields, shelf),
         }
     }
 
