@@ -1,0 +1,20 @@
+[package]
+name = "formats"
+version.workspace = true
+edition.workspace = true
+description = "Reads books for Shelf, without disk or network"
+repository.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+anyhow = "1.0"
+chardetng = "1.0"
+encoding_rs = "0.8"
+percent-encoding = "2.3"
+quick-xml = { version = "0.43", features = ["escape-html"] }
+serde = { version = "1.0", features = ["derive"] }
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[dev-dependencies]
+serde_json = "1.0"
