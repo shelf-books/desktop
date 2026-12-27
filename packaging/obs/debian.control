@@ -1,0 +1,15 @@
+Source: shelf-books
+Section: misc
+Priority: optional
+Maintainer: The Shelf contributors <https://github.com/shelf-books/desktop/issues>
+Build-Depends: debhelper-compat (= 13)
+Standards-Version: 4.7.0
+Homepage: https://shlf.bid
+
+Package: shelf-books
+Architecture: amd64
+Depends: ${shlibs:Depends}, libegl1, libvulkan1, libwayland-client0, libwayland-egl1
+Recommends: mesa-vulkan-drivers
+Description: Keep a library of your books
+ A fast, native book app. Add books by dropping files, search while typing, and
+ sort them by shelves, lists and ratings. No account, no ads, no tracking.

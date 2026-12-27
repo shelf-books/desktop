@@ -1,0 +1,12 @@
+<!-- Copyright the Shelf contributors -->
+<!-- SPDX-License-Identifier: MIT -->
+<!-- The only file at build.opensuse.org. Everything else comes from the newest release. -->
+<services>
+  <service name="download_url">
+    <param name="url">https://github.com/shelf-books/desktop/releases/latest/download/shelf-books-obs.tar.gz</param>
+  </service>
+  <service name="extract_file">
+    <param name="archive">*shelf-books-obs.tar.gz</param>
+    <param name="files">*/*</param>
+  </service>
+</services>

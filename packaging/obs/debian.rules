@@ -1,0 +1,8 @@
+#!/usr/bin/make -f
+# Copyright the Shelf contributors
+# SPDX-License-Identifier: MIT
+
+%:
+	dh $@
+
+override_dh_strip:

@@ -100,6 +100,15 @@ jobs:
           ./nfpm package -f packaging/nfpm.yaml -p deb -t dist/$name.deb
           ./nfpm package -f packaging/nfpm.yaml -p rpm -t dist/$name.rpm
           tar -czf dist/$name.tar.gz --transform "s/^stage/$name/" --owner=0 --group=0 stage
+      - name: Pack for the openSUSE Build Service
+        if: matrix.name == 'x64'
+        run: |
+          mkdir obs
+          cp dist/*.tar.gz obs
+          for file in packaging/obs/[!_]*; do
+            sed "s/@VERSION@/$VERSION/; s/@DATE@/$(date -R)/" "$file" > "obs/${file##*/}"
+          done
+          tar -czf dist/shelf-books-obs.tar.gz --owner=0 --group=0 obs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-${{ matrix.name }}
@@ -261,3 +270,16 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add PKGBUILD .SRCINFO && git commit -m "Release $VERSION"
           git push origin HEAD:master
+
+  opensuse:
+    needs: publish
+    runs-on: ubuntu-24.04
+    environment: opensuse
+    steps:
+      - name: Tell it to fetch the new release
+        env:
+          OBS_TOKEN: ${{ secrets.OBS_TOKEN }}
+          URL: https://api.opensuse.org/trigger/runservice
+          PACKAGE: project=home:tn3w:shelf-books&package=shelf-books
+        run: >
+          curl -fsS -X POST -H "Authorization: Token $OBS_TOKEN" "$URL?$PACKAGE"

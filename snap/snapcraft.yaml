@@ -33,8 +33,13 @@ apps:
       - removable-media
 
 parts:
+  rust-deps:
+    plugin: nil
+    build-packages: [rustup]
+
   shelf-books:
     plugin: rust
+    after: [rust-deps]
     source: .
     rust-channel: stable
     rust-path: [crates/shelf]
