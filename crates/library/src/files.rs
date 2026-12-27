@@ -26,8 +26,8 @@ use tempfile::NamedTempFile;
 use walkdir::{DirEntry, WalkDir};
 
 pub(crate) const MAX_BOOK: u64 = 512 * 1024 * 1024;
-/// Most text and HTML files in folders are no books.
-const BOOKS: [&str; 8] = ["azw", "azw3", "cbz", "docx", "epub", "fb2", "mobi", "pdf"];
+/// Most PDF, Word, text and HTML files in folders are no books.
+const BOOKS: [&str; 6] = ["azw", "azw3", "cbz", "epub", "fb2", "mobi"];
 /// Windows allows 260 characters for the whole path.
 const MAX_NAME: usize = 100;
 

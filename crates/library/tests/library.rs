@@ -230,6 +230,8 @@ fn finds_books_in_folders() {
     let folder = TempDir::new().unwrap();
     let deep = write(&folder, "books/a/One.EPUB", "");
     write(&folder, "books/readme.txt", "");
+    write(&folder, "books/bill.pdf", "");
+    write(&folder, "books/letter.docx", "");
     let comic = write(&folder, "books/b/Two.cbz", "");
     let given = write(&folder, "Two.txt", "");
 
