@@ -4,8 +4,8 @@
 use anyhow::Result;
 use fastrand::Rng;
 use serde_json::{Map, Value, json};
-use std::{fs, path::Path};
-use sync::{Change, Have, Stamped, Store};
+use std::{fs, path::Path, time::SystemTime};
+use sync::{Change, Error, Have, Stamped, Store};
 
 fn store(device: &str) -> Store {
     Store::open(Path::new(":memory:"), device).unwrap()
@@ -97,19 +97,26 @@ fn replaced_changes_leave_no_gap() {
 #[test]
 fn an_answer_is_later_than_what_it_answers() {
     let [a, b] = ["a", "b"].map(store);
+    let now = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_millis() as i64;
+    let soon = now + 60_000;
     let future = Stamped {
         device: "z".into(),
         number: 1,
-        time: (i64::MAX / 2, 7),
+        time: (soon, 7),
         item: "work:1".into(),
         set: fields(json!({ "rating": 1 })),
     };
+    let too_far = Stamped {
+        time: (i64::MAX, 0),
+        ..future.clone()
+    };
+    assert!(a.merge(&[too_far]).unwrap_err().is::<Error>());
     a.merge(&[future]).unwrap();
     set(&a, "work:1", json!({ "rating": 2 }), None);
     pull(&b, &a, 9);
 
     assert_eq!(b.item("work:1").unwrap()["rating"], 2);
-    assert_eq!(everything(&b)[0].time, (i64::MAX / 2, 8));
+    assert_eq!(everything(&b)[0].time, (soon, 8));
 }
 
 #[test]

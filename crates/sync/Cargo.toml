@@ -2,14 +2,22 @@
 name = "sync"
 version.workspace = true
 edition.workspace = true
-description = "Store of a library that merges the changes of several devices"
+description = "Store of a library, kept the same on several devices"
 repository.workspace = true
 license.workspace = true
 publish = false
 
 [dependencies]
 anyhow = "1.0"
+argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
+iroh = { version = "1.7", default-features = false, features = ["portmapper", "tls-ring"] }
+iroh-mdns-address-lookup = "0.6"
+rand = "0.10"
 serde = { version = "1.0", features = ["derive"] }
+sha2 = "0.11"
+thiserror = "2.0"
+tokio = { version = "1.55", features = ["fs", "io-util", "rt-multi-thread", "time"] }
+tokio-util = "0.7"
 
 # Without float_roundtrip a number can change a little on its way between two devices.
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
@@ -21,3 +29,4 @@ features = ["bundled", "cache"]
 
 [dev-dependencies]
 fastrand = "2.5"
+tempfile = "3.27"
