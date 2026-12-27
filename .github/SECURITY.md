@@ -35,4 +35,7 @@ nobody can move, and carry a signed proof of that.
 
 ## Known limits
 
+- The folder that a computer shares with Shelf for Android is not encrypted. Whoever can read
+  it sees books, notes and reading days. Names of people you lend to are only in it if the
+  phone wrote them.
 - Nobody on the team has a Mac. macOS is only tested automatically on GitHub.
