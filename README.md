@@ -13,8 +13,8 @@ A fast, native book app for Windows, Linux and macOS. No account, no ads, no tra
 </p>
 
 > [!NOTE]
-> Shelf for desktop is in development: it keeps a library and opens EPUB and text files, but
-> there is nothing to download yet. To read on your phone today, use
+> Shelf for desktop is in development: it keeps a library and opens books, but no
+> PDFs and comics yet, and there is nothing to download. To read on your phone today, use
 > [Shelf for Android](https://github.com/shelf-books/android).
 
 ## What it will do

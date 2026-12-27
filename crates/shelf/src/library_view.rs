@@ -294,7 +294,14 @@ impl LibraryView {
                     view.reader = Some(reader);
                     cx.notify();
                 }
-                Err(_) => view.show_problem(TEXTS.not_opened, cx),
+                Err(error) => {
+                    let is_protected = error.is::<formats::Protected>();
+                    let reason = match is_protected {
+                        true => TEXTS.protected,
+                        false => TEXTS.not_opened,
+                    };
+                    view.show_problem(reason, cx);
+                }
             })
             .ok();
         });

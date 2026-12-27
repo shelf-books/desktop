@@ -8,7 +8,8 @@ use crate::{
     covers,
     theme::{Colors, FONT, SERIF, Theme},
 };
-use formats::{Align, Block, Book, Kind, Section, Style};
+use anyhow::{Result, bail};
+use formats::{Align, Block, Book, Kind, Section, Style, Text};
 use gpui::{
     Bounds, Font, FontFallbacks, FontStyle, FontWeight, Pixels, Point, ShapedLine, Size,
     SvgRenderer, TextRun, TextSystem, UnderlineStyle, WindowTextSystem, font, point, px,
@@ -124,10 +125,17 @@ pub struct PageStyle {
     pub columns: usize,
 }
 
+/// A book whose pages are made here. PDFs and comics have pages of their own.
+pub struct TextBook {
+    pub text: Text,
+    pub language: String,
+    pub right_to_left: bool,
+}
+
 /// Can be used on every thread.
 #[derive(Clone)]
 pub struct Typesetter {
-    pub book: Arc<Book>,
+    pub book: Arc<TextBook>,
     pub text_system: Arc<TextSystem>,
     pub svg: SvgRenderer,
     pub style: PageStyle,
@@ -155,6 +163,19 @@ struct Column {
     width: f32,
     indent: f32,
     right_to_left: bool,
+}
+
+impl TextBook {
+    pub fn new(book: Book) -> Result<Self> {
+        let formats::Content::Text(text) = book.content else {
+            bail!("Shelf cannot show PDFs and comics yet");
+        };
+        Ok(Self {
+            text,
+            language: book.language,
+            right_to_left: book.right_to_left,
+        })
+    }
 }
 
 impl Typesetter {
@@ -905,8 +926,9 @@ mod tests {
         let platform = gpui_platform::current_text_system();
         let text_system = Arc::new(TextSystem::new(platform));
         load_book_fonts(&text_system);
+        let book = formats::open(text.into(), "book.txt").unwrap();
         Typesetter {
-            book: Arc::new(formats::open(text.into(), "book.txt").unwrap()),
+            book: Arc::new(TextBook::new(book).unwrap()),
             svg: SvgRenderer::new(Arc::new(()), text_system.clone()),
             text_system,
             style: PageStyle {

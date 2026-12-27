@@ -26,7 +26,7 @@ use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
 use encoding_rs::{Encoding, UTF_8};
 use section::Builder;
 use serde::{Deserialize, Serialize};
-use std::{error::Error, fmt, ops::Range};
+use std::{borrow::Cow, error::Error, fmt, ops::Range};
 
 const MAX_FILE: u64 = 64 * 1024 * 1024;
 /// The start of books for newer Kindles that are encrypted.
@@ -286,13 +286,18 @@ impl Text {
     }
 
     pub fn section(&self, number: usize) -> Result<Section> {
+        Ok(self.read(number)?.into_owned())
+    }
+
+    fn read(&self, number: usize) -> Result<Cow<'_, Section>> {
         match &self.source {
             Source::Archive(archive) => {
                 let info = self.sections.get(number).context("No such section")?;
-                archive.section(&info.path, number)
+                Ok(Cow::Owned(archive.section(&info.path, number)?))
             }
             Source::Whole(sections, _) => {
-                sections.get(number).cloned().context("No such section")
+                let section = sections.get(number).context("No such section")?;
+                Ok(Cow::Borrowed(section))
             }
         }
     }
@@ -321,8 +326,8 @@ impl Text {
         }
 
         let found = numbers.find_map(|number| {
-            let blocks = self.section(number).ok()?.blocks;
-            let mut blocks = blocks.iter();
+            let section = self.read(number).ok()?;
+            let mut blocks = section.blocks.iter();
             let block = blocks.position(|block| block.ids.iter().any(|it| it == id))?;
             Some(place(number, block))
         });
