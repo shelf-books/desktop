@@ -1,7 +1,7 @@
 // Copyright the Shelf contributors
 // SPDX-License-Identifier: MIT
 
-use crate::{files, shelf::plain};
+use crate::{files, folder::MAX_COVER, shelf::plain};
 use anyhow::{Context, Result};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -16,6 +16,11 @@ use ureq::{Agent, tls::TlsConfig};
 const ADDRESS: &str = "https://shlf.bid";
 const MAX_ANSWER: u64 = 16 * 1024 * 1024;
 const FRESH: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+/// The cover as AVIF, 320 pixels wide.
+pub(crate) fn cover_address(id: &str, language: &str) -> String {
+    format!("{ADDRESS}/book/{id}/{language}/320.avif")
+}
 
 /// The books of shlf.bid. Answers are kept on disk.
 pub struct Catalogue {
@@ -53,13 +58,6 @@ impl Found {
     pub fn author(&self) -> String {
         let names: Vec<_> = self.authors.iter().map(|it| it.name.as_str()).collect();
         names.join(", ")
-    }
-
-    /// The address of the cover as AVIF. `width` is 160, 320 or 640.
-    pub fn cover_address(&self, width: u32) -> Option<String> {
-        let (id, language) = (self.id, &self.language);
-        self.cover
-            .then(|| format!("{ADDRESS}/book/{id}/{language}/{width}.avif"))
     }
 }
 
@@ -108,6 +106,13 @@ impl Catalogue {
                 [first, &it.author()].map(|name| files::name_key(&it.title, name));
             names.contains(&wanted) && !plain(title).trim().is_empty()
         })
+    }
+
+    /// The picture at an address of `Cover`.
+    pub fn picture(&self, address: &str) -> Result<Vec<u8>> {
+        let mut answer = self.agent.get(address).call()?;
+        let body = answer.body_mut().with_config().limit(MAX_COVER);
+        Ok(body.read_to_vec()?)
     }
 
     fn get<T: DeserializeOwned>(&self, path: &str, query: Option<&str>) -> Result<T> {

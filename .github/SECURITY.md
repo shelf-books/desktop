@@ -15,8 +15,7 @@ reply within seven days and a fix or a plan before any public disclosure.
 
 ## Rules for the app
 
-The app is not written yet. These rules apply to its code from the first line, and a pull
-request that breaks one is not merged:
+These rules apply to all code, and a pull request that breaks one is not merged:
 
 | From outside | What could go wrong | Rule |
 |---|---|---|
@@ -35,6 +34,8 @@ nobody can move, and carry a signed proof of that.
 
 ## Known limits
 
+- When a book is added, Shelf looks up its ISBN or its title and author on shlf.bid, and later
+  the cover if the file has none. So shlf.bid could see which address asks for which books.
 - The folder that a computer shares with Shelf for Android is not encrypted. Whoever can read
   it sees books, notes and reading days. Names of people you lend to are only in it if the
   phone wrote them.

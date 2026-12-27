@@ -1,0 +1,1050 @@
+// Copyright the Shelf contributors
+// SPDX-License-Identifier: MIT
+
+use crate::{
+    books::{Layout, Picture},
+    covers::Covers,
+    details::{Details, LARGE_COVER_WIDTH, date_text},
+    field::{Field, FieldEvent},
+    folders::Folders,
+    measure::Measurement,
+    texts::TEXTS,
+    theme::{FONT, GAP, SERIF, Theme, icon, shadow},
+};
+use anyhow::{Result, anyhow};
+use futures::channel::oneshot;
+use gpui::{
+    App, Context, Div, Entity, ExternalPaths, FocusHandle, KeyBinding, KeyDownEvent,
+    PathPromptOptions, Role, ScrollStrategy, SharedString, Task, UniformListScrollHandle,
+    Window, actions, div, prelude::*, px, relative,
+};
+use jiff::Timestamp;
+use library::{Change, Library, Order, Shelf, find_books};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    ops::Range,
+    path::PathBuf,
+    sync::{Arc, mpsc},
+    thread,
+    time::Duration,
+};
+
+const LOADED_AT_ONCE: usize = 4;
+const ADDED_AT_ONCE: usize = 20;
+const REMOVED_IS_SHOWN: Duration = Duration::from_secs(6);
+pub const SIDEBAR_WIDTH: f32 = 220.0;
+
+actions!(shelf, [Next, Previous, Find, Add, Undo, Remove, Leave]);
+
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("tab", Next, None),
+        KeyBinding::new("shift-tab", Previous, None),
+        KeyBinding::new(secondary!("f"), Find, None),
+        KeyBinding::new(secondary!("o"), Add, None),
+        KeyBinding::new(secondary!("z"), Undo, None),
+        KeyBinding::new("escape", Leave, None),
+        KeyBinding::new("delete", Remove, Some("Books")),
+    ]);
+}
+
+type Job = Box<dyn FnOnce(Result<&mut Library>) + Send>;
+
+/// A shelf or list in the sidebar.
+#[derive(Clone)]
+struct Place {
+    /// See `Book::is_on`.
+    field: SharedString,
+    name: SharedString,
+    count: usize,
+}
+
+enum Message {
+    Adding(SharedString),
+    /// Stays until it is closed.
+    Failed(SharedString),
+    Removed,
+}
+
+pub struct LibraryView {
+    pub shelf: Arc<Shelf>,
+    pub layout: Layout,
+    pub scroll: UniformListScrollHandle,
+    pub measurement: Option<Measurement>,
+    folders: Folders,
+    /// The thread that has the library does one job after the other.
+    jobs: mpsc::Sender<Job>,
+    covers: Option<Arc<Covers>>,
+    is_loaded: bool,
+    pub order: Order,
+    places: Vec<Place>,
+    open_place: SharedString,
+    search: Entity<Field>,
+    searching: Task<()>,
+    /// What the library has now. `shelf` follows as soon as it is searched.
+    newest: Arc<Shelf>,
+    /// The books that match the search, by their place on the shelf.
+    pub shown: Vec<usize>,
+    pub chosen: Option<String>,
+    /// Where the chosen book is in `shown`.
+    pub place: Option<usize>,
+    pub details: Option<Details>,
+    pub books: FocusHandle,
+    pub pictures: HashMap<(Layout, String), Picture>,
+    loading: usize,
+    pub columns: usize,
+    pub cover_width: f32,
+    pub visible: Range<usize>,
+    message: Option<Message>,
+    hiding: Task<()>,
+}
+
+impl LibraryView {
+    pub fn new(
+        folders: Folders,
+        measurement: Option<Measurement>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let search = cx.new(|cx| {
+            Field::new(TEXTS.search, TEXTS.search, Role::SearchInput, window, cx)
+        });
+        cx.subscribe_in(&search, window, Self::typed).detach();
+        window.focus(&search.read(cx).focus.clone(), cx);
+        cx.observe_window_appearance(window, |_, _, cx| cx.notify())
+            .detach();
+
+        let view = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            view.update(cx, |view, cx| view.finish(window, cx)).ok();
+            true
+        });
+
+        let mut view = Self {
+            shelf: Arc::default(),
+            layout: Layout::Covers,
+            scroll: UniformListScrollHandle::new(),
+            measurement,
+            jobs: start(folders.clone()),
+            folders,
+            covers: None,
+            is_loaded: false,
+            order: Order::default(),
+            places: Vec::new(),
+            open_place: SharedString::default(),
+            search,
+            searching: Task::ready(()),
+            newest: Arc::default(),
+            shown: Vec::new(),
+            chosen: None,
+            place: None,
+            details: None,
+            books: cx.focus_handle().tab_stop(true),
+            pictures: HashMap::new(),
+            loading: 0,
+            columns: 1,
+            cover_width: 0.0,
+            visible: 0..0,
+            message: None,
+            hiding: Task::ready(()),
+        };
+        view.reload(window, cx);
+        view.open_covers(window, cx);
+        view
+    }
+
+    /// Does something with the library on its thread and then something here.
+    fn ask<T: Send + 'static>(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(&mut Library) -> Result<T> + Send + 'static,
+        then: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let (sender, answer) = oneshot::channel();
+        let job: Job = Box::new(move |library| {
+            sender.send(library.and_then(work)).ok();
+        });
+        self.jobs.send(job).ok();
+        cx.spawn_in(window, async move |view, cx| {
+            let answer = answer.await.unwrap_or_else(|error| Err(error.into()));
+            view.update_in(cx, |view, window, cx| match answer {
+                Ok(answer) => then(view, answer, window, cx),
+                Err(error) => view.fail(&error, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn fail(&mut self, error: &anyhow::Error, cx: &mut Context<Self>) {
+        let text = format!("{}: {error:#}", TEXTS.failed);
+        self.message = Some(Message::Failed(text.into()));
+        cx.notify();
+    }
+
+    /// Waits until everything is on disk.
+    fn finish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_details(window, cx);
+        let (sender, done) = mpsc::channel::<()>();
+        self.jobs.send(Box::new(move |_| drop(sender))).ok();
+        done.recv_timeout(Duration::from_secs(10)).ok();
+    }
+
+    fn open_covers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let folders = self.folders.clone();
+        // On the thread of the library, so not both of them make a new one.
+        self.ask(
+            window,
+            cx,
+            move |_| Covers::open(&folders),
+            |view, covers, _, cx| {
+                view.covers = Some(Arc::new(covers));
+                cx.notify();
+            },
+        );
+    }
+
+    /// Reads all again after a change.
+    fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let order = self.order;
+        let work = move |library: &mut Library| {
+            let shelf = library.shelf(order)?;
+            let places = places(&shelf, library.lists()?);
+            Ok((shelf, places))
+        };
+        self.ask(window, cx, work, |view, (shelf, places), _, cx| {
+            view.newest = Arc::new(shelf);
+            if !places.iter().any(|place| place.field == view.open_place) {
+                view.open_place = SharedString::default();
+            }
+            view.places = places;
+            view.show_books(cx);
+        });
+        self.load_details(window, cx);
+    }
+
+    /// Searches in the background and then shows what was found.
+    fn show_books(&mut self, cx: &mut Context<Self>) {
+        let shelf = self.newest.clone();
+        let query = self.search.read(cx).text().to_owned();
+        let open_place = self.open_place.clone();
+        let chosen = self.chosen.clone();
+        let looked_for = chosen.clone();
+        self.searching = cx.spawn(async move |view, cx| {
+            let search = async move {
+                let mut shown = shelf.search(&query);
+                shown.retain(|&book| shelf.books[book].is_on(&open_place));
+                let is_chosen =
+                    |&book: &usize| Some(&shelf.books[book].item) == looked_for.as_ref();
+                let place = shown.iter().position(is_chosen);
+                (shelf, shown, place)
+            };
+            let (shelf, shown, place) = cx.background_spawn(search).await;
+            view.update(cx, |view, cx| {
+                (view.shelf, view.shown, view.place) = (shelf, shown, place);
+                view.is_loaded = true;
+                if view.chosen != chosen {
+                    view.show_books(cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        });
+    }
+
+    fn typed(
+        &mut self,
+        search: &Entity<Field>,
+        event: &FieldEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(event, FieldEvent::Changed) {
+            search.update(cx, |search, _| search.mark_saved());
+            self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+            self.show_books(cx);
+        }
+    }
+
+    pub fn show_as(&mut self, layout: Layout, cx: &mut Context<Self>) {
+        self.layout = layout;
+        self.scroll_to_place(ScrollStrategy::Top);
+        cx.notify();
+    }
+
+    pub fn sort_by(&mut self, order: Order, window: &mut Window, cx: &mut Context<Self>) {
+        self.order = order;
+        self.reload(window, cx);
+    }
+
+    /// The chosen book is in another row after the number of columns changed.
+    pub fn keep_chosen_visible(&self) {
+        if self.place.is_some() {
+            self.scroll_to_place(ScrollStrategy::Nearest);
+        }
+    }
+
+    fn scroll_to_place(&self, strategy: ScrollStrategy) {
+        let place = self.place.unwrap_or(0);
+        let row = match self.layout {
+            Layout::Covers => place / self.columns,
+            Layout::Table => place,
+        };
+        self.scroll.scroll_to_item(row, strategy);
+    }
+
+    pub fn choose(&mut self, place: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(&book) = self.shown.get(place) else {
+            return;
+        };
+        self.save_details(window, cx);
+        self.place = Some(place);
+        self.chosen = Some(self.shelf.books[book].item.clone());
+        self.scroll_to_place(ScrollStrategy::Nearest);
+        self.load_details(window, cx);
+        cx.notify();
+    }
+
+    fn load_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = self.chosen.clone() else {
+            return;
+        };
+        let book = item.clone();
+        let work = move |library: &mut Library| library.store.item(&book);
+        self.ask(window, cx, work, move |view, fields, window, cx| {
+            if view.chosen.as_ref() != Some(&item) {
+                return;
+            }
+            if fields.contains_key("removed") || fields.is_empty() {
+                return view.close_details(window, cx);
+            }
+            if view.details.as_ref().is_none_or(|old| old.item != item) {
+                view.drop_details(cx);
+                view.details = Some(Details::new(item, window, cx));
+                view.load_large_cover(window, cx);
+            }
+            if let Some(details) = &mut view.details {
+                details.update(fields, cx);
+            }
+            cx.notify();
+        });
+    }
+
+    fn load_large_cover(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(covers), Some(details)) = (self.covers.clone(), &self.details) else {
+            return;
+        };
+        let item = details.item.clone();
+        let width = LARGE_COVER_WIDTH * window.scale_factor();
+        cx.spawn(async move |view, cx| {
+            let book = item.clone();
+            let load = async move { covers.load(&book, width).ok() };
+            let cover = cx.background_spawn(load).await;
+            view.update(cx, |view, cx| {
+                let details = view.details.as_mut().filter(|it| it.item == item);
+                if let Some(details) = details {
+                    details.cover = cover.map_or(Picture::Missing, Picture::Ready);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn drop_details(&mut self, cx: &mut Context<Self>) {
+        let cover = self.details.take().map(|details| details.cover);
+        if let Some(Picture::Ready(cover)) = cover {
+            cx.drop_image(cover, None);
+        }
+    }
+
+    pub fn open_menu(&mut self, is_open: bool, cx: &mut Context<Self>) {
+        if let Some(details) = &mut self.details {
+            details.is_menu_open = is_open;
+        }
+        cx.notify();
+    }
+
+    pub fn close_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_details(window, cx);
+        self.drop_details(cx);
+        (self.chosen, self.place) = (None, None);
+        if !self.search.read(cx).focus.is_focused(window) {
+            window.focus(&self.books, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn save_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(details) = &self.details else {
+            return;
+        };
+        let (typed, is_understood) = details.take_typed(cx);
+        if !typed.is_empty() {
+            self.change(typed.into(), window, cx);
+        }
+        if !is_understood {
+            let now = Timestamp::now().as_millisecond();
+            let text = format!("{}: {}", TEXTS.wrong_date, date_text(now));
+            self.message = Some(Message::Failed(text.into()));
+            cx.notify();
+        }
+    }
+
+    /// Changes fields of the book whose details are shown.
+    pub fn change(&mut self, set: Value, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(details) = &self.details {
+            self.change_book(details.item.clone(), set, window, cx);
+        }
+    }
+
+    fn change_book(
+        &mut self,
+        item: String,
+        set: Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let set = set.as_object().cloned().unwrap_or_default();
+        let time = None;
+        let change = Change { item, set, time };
+        self.message = None;
+        self.edit(window, cx, |library| library.change(vec![change]));
+    }
+
+    /// Removes the chosen book and goes to the one after it.
+    pub fn remove(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = self.chosen.clone() else {
+            return;
+        };
+        self.change_book(item, json!({ "removed": true }), window, cx);
+        let next = self
+            .place
+            .and_then(|place| match place + 1 < self.shown.len() {
+                true => Some(place + 1),
+                false => place.checked_sub(1),
+            });
+        match next {
+            Some(next) => self.choose(next, window, cx),
+            None => self.close_details(window, cx),
+        }
+
+        self.message = Some(Message::Removed);
+        self.hiding = cx.spawn(async move |view, cx| {
+            cx.background_executor().timer(REMOVED_IS_SHOWN).await;
+            view.update(cx, |view, cx| {
+                view.message.take_if(|it| matches!(it, Message::Removed));
+                cx.notify();
+            })
+            .ok();
+        });
+    }
+
+    fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
+        self.message = None;
+        self.save_details(window, cx);
+        self.edit(window, cx, |library| library.undo().map(drop));
+    }
+
+    fn edit(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(&mut Library) -> Result<()> + Send + 'static,
+    ) {
+        self.ask(window, cx, work, |view, (), window, cx| {
+            view.reload(window, cx);
+        });
+    }
+
+    pub fn ask_for_files(
+        &mut self,
+        _: &Add,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let files = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some(TEXTS.add_books.into()),
+        });
+        cx.spawn_in(window, async move |view, cx| {
+            let files = files.await.unwrap_or(Ok(None));
+            view.update_in(cx, |view, window, cx| match files {
+                Ok(files) => view.add(files.unwrap_or_default(), window, cx),
+                Err(error) => view.fail(&error, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn add(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(covers) = self.covers.clone().filter(|_| !paths.is_empty()) else {
+            return;
+        };
+        self.message = Some(Message::Adding(TEXTS.adding.into()));
+        cx.notify();
+
+        let folders = self.folders.clone();
+        let (sender, mut progress) = futures::channel::mpsc::unbounded();
+        // With a library of its own, because this can take minutes.
+        let work = async move {
+            let mut library = folders.open()?;
+            let files = find_books(&paths);
+            let mut failed = Vec::new();
+            for (number, some) in files.chunks(ADDED_AT_ONCE).enumerate() {
+                let find = |isbn: &str, title: &str, author: &str| {
+                    covers.catalogue.find(isbn, title, author)
+                };
+                let added = library.add(some, &find)?.into_iter().zip(some);
+                failed.extend(added.filter_map(|(book, path)| match book {
+                    Ok(_) => None,
+                    Err(_) => path.file_name().map(|it| it.display().to_string()),
+                }));
+                let done = number * ADDED_AT_ONCE + some.len();
+                sender.unbounded_send((done, files.len())).ok();
+            }
+            Ok((library, failed))
+        };
+        let work = cx.background_spawn(work);
+        cx.spawn_in(window, async move |view, cx| {
+            while let Ok((done, all)) = progress.recv().await {
+                view.update_in(cx, |view, window, cx| {
+                    let message = format!("{}: {done}/{all}", TEXTS.adding);
+                    view.message = Some(Message::Adding(message.into()));
+                    view.reload(window, cx);
+                })
+                .ok();
+            }
+            let result = work.await;
+            view.update_in(cx, |view, window, cx| match result {
+                Ok((library, failed)) => view.finish_adding(library, &failed, window, cx),
+                Err(error) => view.fail(&error, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn finish_adding(
+        &mut self,
+        added: Library,
+        failed: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let message = format!("{}: {}", TEXTS.not_added, failed.join(", "));
+        let message = Message::Failed(message.into());
+        self.message = (!failed.is_empty()).then_some(message);
+        self.edit(window, cx, |library| {
+            library.take_steps(added);
+            Ok(())
+        });
+        cx.notify();
+    }
+
+    fn leave(&mut self, _: &Leave, window: &mut Window, cx: &mut Context<Self>) {
+        self.message = None;
+        cx.notify();
+        let details = self.details.as_mut();
+        if let Some(details) = details.filter(|it| it.is_menu_open) {
+            details.is_menu_open = false;
+            return;
+        }
+        let is_searching = self.search.read(cx).focus.is_focused(window);
+        match is_searching {
+            true => self.search.update(cx, |search, cx| search.clear(cx)),
+            false => self.close_details(window, cx),
+        }
+    }
+
+    fn pressed(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let is_searching = self.search.read(cx).focus.is_focused(window);
+        let key = event.keystroke.key.as_str();
+        if is_searching && key == "down" {
+            window.focus(&self.books, cx);
+            return self.choose(self.place.unwrap_or(0), window, cx);
+        }
+        if !self.books.is_focused(window) || self.shown.is_empty() {
+            return;
+        }
+
+        let columns = match self.layout {
+            Layout::Covers => self.columns as isize,
+            Layout::Table => 1,
+        };
+        let step = match key {
+            "left" => -1,
+            "right" => 1,
+            "up" => -columns,
+            "down" => columns,
+            "pageup" => -(self.visible.len() as isize),
+            "pagedown" => self.visible.len() as isize,
+            "home" => isize::MIN,
+            "end" => isize::MAX,
+            _ => return,
+        };
+        let last = self.shown.len() - 1;
+        let next = self
+            .place
+            .map_or(0, |place| place.saturating_add_signed(step));
+        cx.stop_propagation();
+        self.choose(next.min(last), window, cx);
+    }
+
+    /// Loads the covers of the screen and of one screen before and after it, a few at a
+    /// time, and forgets all others.
+    pub fn load_covers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(covers) = &self.covers else {
+            return;
+        };
+        // Still those of the last search if this one found nothing.
+        let end = self.visible.end.min(self.shown.len());
+        let visible = self.visible.start.min(end)..end;
+        let screen = visible.len();
+        let end = (visible.end + screen).min(self.shown.len());
+        let near = visible.start.saturating_sub(screen)..end;
+        let layout = self.layout;
+        let key =
+            |place: usize| (layout, self.shelf.books[self.shown[place]].item.clone());
+
+        let kept: HashSet<_> = near.clone().map(key).collect();
+        let is_distant = |key: &(Layout, String), _: &mut _| !kept.contains(key);
+        for (_, picture) in self.pictures.extract_if(is_distant) {
+            if let Picture::Ready(cover) = picture {
+                cx.drop_image(cover, Some(window));
+            }
+        }
+
+        let free = LOADED_AT_ONCE.saturating_sub(self.loading);
+        let missing = visible.chain(near).map(key);
+        let missing = missing.filter(|key| !self.pictures.contains_key(key));
+        let missing: HashSet<_> = missing.take(free).collect();
+        let width = layout.cover_width() * window.scale_factor();
+        for key in missing {
+            self.loading += 1;
+            self.pictures.insert(key.clone(), Picture::Loading);
+            let covers = covers.clone();
+            cx.spawn(async move |view, cx| {
+                let book = key.1.clone();
+                let load = async move { covers.load(&book, width).ok() };
+                let cover = cx.background_spawn(load).await;
+                view.update(cx, |view, cx| {
+                    view.loading -= 1;
+                    if let Some(picture) = view.pictures.get_mut(&key) {
+                        *picture = cover.map_or(Picture::Missing, Picture::Ready);
+                    }
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
+    }
+
+    fn sidebar(&self, theme: Theme, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let entries = self.places.iter().map(|place| {
+            let Place { field, name, count } = place.clone();
+            let shelves = TEXTS.shelves();
+            let shelf = shelves.iter().find(|(shelf, ..)| field == *shelf);
+            let picture = match shelf {
+                Some((_, _, picture)) => picture,
+                None if field.is_empty() => icon!("library"),
+                None => icon!("list"),
+            };
+            let is_first_list = self.first_list() == Some(&field);
+            let heading = is_first_list.then(|| {
+                let heading = div().pt_5().pb_1().px(px(10.0)).text_xs();
+                heading.text_color(theme.muted).child(TEXTS.lists)
+            });
+            let is_open = field == self.open_place;
+            let color = if is_open { theme.accent } else { theme.muted };
+            let entry = theme
+                .button(field.clone(), format!("{name}, {count}"), is_open)
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.open_place = field.clone();
+                    view.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                    view.show_books(cx);
+                }))
+                .child(icon(picture, color))
+                .child(div().flex_1().truncate().child(name))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted)
+                        .child(count.to_string()),
+                );
+            div().children(heading).child(entry)
+        });
+        div()
+            .id("sidebar")
+            .role(Role::Navigation)
+            .aria_label(TEXTS.shelf)
+            .w(px(SIDEBAR_WIDTH))
+            .h_full()
+            .flex_none()
+            .overflow_y_scroll()
+            .px_3()
+            .py_5()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .bg(theme.side)
+            .children(entries)
+    }
+
+    fn first_list(&self) -> Option<&SharedString> {
+        let mut fields = self.places.iter().map(|place| &place.field);
+        fields.find(|field| field.starts_with("list:"))
+    }
+
+    fn head(&self, theme: Theme, cx: &Context<Self>) -> Div {
+        let open = self.places.iter().find(|it| it.field == self.open_place);
+        let name = open.map_or(TEXTS.all_books.into(), |place| place.name.clone());
+        let layouts = [
+            (Layout::Covers, TEXTS.covers, icon!("layout-grid")),
+            (Layout::Table, TEXTS.table, icon!("rows-3")),
+        ];
+        let layouts = layouts.map(|(layout, label, picture)| {
+            theme
+                .icon_button(label, label, picture, self.layout == layout)
+                .on_click(cx.listener(move |view, _, _, cx| view.show_as(layout, cx)))
+        });
+        let add = theme.icon_button("add", TEXTS.add_books, icon!("plus"), false);
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .px(px(GAP))
+            .py_5()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_baseline()
+                    .gap_3()
+                    .child(
+                        div()
+                            .font_family(SERIF)
+                            .text_size(px(28.0))
+                            .line_height(px(36.0))
+                            .truncate()
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .text_color(theme.muted)
+                            .child(self.shown.len().to_string()),
+                    ),
+            )
+            .child(
+                div()
+                    .w(relative(0.3))
+                    .min_w(px(120.0))
+                    .max_w(px(220.0))
+                    .mr_2()
+                    .child(self.search.clone()),
+            )
+            .children(layouts)
+            .child(add.on_click(cx.listener(|view, _, window, cx| {
+                view.ask_for_files(&Add, window, cx);
+            })))
+    }
+
+    fn content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let theme = Theme::of(window);
+        if !self.is_loaded {
+            return div();
+        }
+
+        let books = self.all_books(window, cx);
+        let details = self.details.as_ref();
+        let details = details.map(|details| details.render(window, cx));
+        let middle = div().flex_1().min_w_0().h_full().flex().flex_col();
+        div()
+            .size_full()
+            .flex()
+            .child(self.sidebar(theme, cx))
+            .child(middle.child(self.head(theme, cx)).child(books))
+            .children(details)
+    }
+
+    /// Floats over the bottom edge.
+    fn notice(&self, theme: Theme, cx: &Context<Self>) -> Option<Div> {
+        let message = self.message.as_ref()?;
+        let text = match message {
+            Message::Adding(text) | Message::Failed(text) => text.clone(),
+            Message::Removed => TEXTS.removed.into(),
+        };
+        let button = match message {
+            Message::Adding(_) => None,
+            Message::Failed(_) => {
+                let close = icon!("x");
+                let close = theme.icon_button("close message", TEXTS.close, close, false);
+                Some(close.on_click(cx.listener(|view, _, _, cx| {
+                    view.message = None;
+                    cx.notify();
+                })))
+            }
+            Message::Removed => {
+                let undo = theme.button("undo", TEXTS.undo, false).child(TEXTS.undo);
+                let undo = undo.text_color(theme.accent);
+                Some(undo.on_click(cx.listener(|view, _, window, cx| {
+                    view.undo(&Undo, window, cx);
+                })))
+            }
+        };
+        let notice = div()
+            .id("message")
+            .role(Role::Status)
+            .aria_label(text.clone())
+            .occlude()
+            .max_w(px(480.0))
+            .min_h(px(44.0))
+            .pl_4()
+            .pr(px(if button.is_some() { 4.0 } else { 16.0 }))
+            .py_1()
+            .flex()
+            .items_center()
+            .gap_3()
+            .rounded_lg()
+            .bg(theme.side)
+            .border_1()
+            .border_color(theme.hairline())
+            .shadow(shadow(8.0))
+            .child(div().min_w_0().child(text))
+            .children(button);
+        let row = div().absolute().bottom(px(GAP)).w_full();
+        Some(row.flex().justify_center().child(notice))
+    }
+}
+
+impl Render for LibraryView {
+    fn render(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        self.start_measuring(window, cx);
+        let theme = Theme::of(window);
+        div()
+            .size_full()
+            .relative()
+            .font_family(FONT)
+            .text_sm()
+            .line_height(px(20.0))
+            .bg(theme.page)
+            .text_color(theme.text)
+            .on_action(cx.listener(|_, _: &Next, window, cx| window.focus_next(cx)))
+            .on_action(cx.listener(|_, _: &Previous, window, cx| window.focus_prev(cx)))
+            .on_action(cx.listener(|view, _: &Find, window, cx| {
+                window.focus(&view.search.read(cx).focus.clone(), cx);
+            }))
+            .on_action(
+                cx.listener(|view, _: &Remove, window, cx| view.remove(window, cx)),
+            )
+            .on_action(cx.listener(Self::ask_for_files))
+            .on_action(cx.listener(Self::undo))
+            .on_action(cx.listener(Self::leave))
+            .on_key_down(cx.listener(Self::pressed))
+            .on_drop(cx.listener(|view, dropped: &ExternalPaths, window, cx| {
+                view.add(dropped.paths().to_vec(), window, cx);
+            }))
+            .drag_over::<ExternalPaths>(move |it, _, _, _| it.bg(theme.field))
+            .child(self.content(window, cx))
+            .children(self.notice(theme, cx))
+    }
+}
+
+/// All books, the shelves and the lists that have books.
+fn places(shelf: &Shelf, lists: BTreeMap<String, String>) -> Vec<Place> {
+    let shelves = TEXTS.shelves();
+    let shelves = shelves.map(|(field, name, _)| (field.into(), name.into()));
+    let place = |(field, name): (String, String)| {
+        let count = shelf.books.iter().filter(|book| book.is_on(&field)).count();
+        let (field, name) = (field.into(), name.into());
+        Place { field, name, count }
+    };
+    let all = [(String::new(), TEXTS.all_books.into())];
+    let places = all.into_iter().chain(shelves).chain(lists).map(place);
+    let is_shown = |it: &Place| it.count > 0 || !it.field.starts_with("list:");
+    places.filter(is_shown).collect()
+}
+
+/// Starts the thread that has the library.
+fn start(folders: Folders) -> mpsc::Sender<Job> {
+    let (sender, jobs) = mpsc::channel::<Job>();
+    thread::spawn(move || {
+        let mut library = folders.open().map_err(|error| format!("{error:#}"));
+        for job in jobs {
+            job(library.as_mut().map_err(|error| anyhow!(error.clone())));
+        }
+    });
+    sender
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::field;
+    use gpui::{TestAppContext, VisualTestContext};
+    use std::time::Instant;
+    use tempfile::TempDir;
+
+    /// A window with books, of which the last is the newest.
+    fn open<'a>(
+        titles: impl IntoIterator<Item = &'a str>,
+        cx: &mut TestAppContext,
+    ) -> (TempDir, Entity<LibraryView>, VisualTestContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let folders = Folders::inside(folder.path());
+        let book = |(number, title): (usize, &str)| {
+            let set = json!({ "title": title, "author": "Ende", "added": number });
+            let set = set.as_object().unwrap().clone();
+            let item = format!("book:{number}");
+            Change {
+                item,
+                set,
+                time: None,
+            }
+        };
+        let books = titles.into_iter().enumerate().map(book).collect();
+        folders.open().unwrap().change(books).unwrap();
+
+        cx.update(bind_keys);
+        cx.update(field::bind_keys);
+        cx.executor().allow_parking();
+        let (view, mut cx) =
+            cx.add_window_view(|window, cx| LibraryView::new(folders, None, window, cx));
+        wait(&view, &mut cx, |view| {
+            view.is_loaded && view.covers.is_some()
+        });
+        (folder, view, cx)
+    }
+
+    /// The library has a thread of its own, which the clock of the tests does not know.
+    fn wait(
+        view: &Entity<LibraryView>,
+        cx: &mut VisualTestContext,
+        is_done: impl Fn(&LibraryView) -> bool,
+    ) {
+        let start = Instant::now();
+        while !view.read_with(cx, |view, _| is_done(view)) {
+            let state = view.read_with(cx, |view, _| {
+                (
+                    view.loading,
+                    view.pictures.len(),
+                    view.visible.clone(),
+                    view.columns,
+                )
+            });
+            assert!(start.elapsed() < Duration::from_secs(9), "never: {state:?}");
+            thread::sleep(Duration::from_millis(5));
+            cx.run_until_parked_with_frame();
+        }
+    }
+
+    fn titles(view: &LibraryView) -> Vec<&str> {
+        let books = view.shown.iter().map(|&book| &view.shelf.books[book]);
+        books.map(|book| book.title.as_str()).collect()
+    }
+
+    fn saved(
+        view: &Entity<LibraryView>,
+        cx: &mut VisualTestContext,
+        item: &str,
+    ) -> Value {
+        let folders = view.read_with(cx, |view, _| view.folders.clone());
+        folders.open().unwrap().store.item(item).unwrap().into()
+    }
+
+    #[gpui::test]
+    fn finds_removes_and_restores_a_book_by_keyboard(cx: &mut TestAppContext) {
+        let (_folder, view, mut cx) = open(["Momo", "Dune"], cx);
+        let cx = &mut cx;
+        assert_eq!(view.read_with(cx, |view, _| view.shown.len()), 2);
+
+        cx.simulate_input("mom");
+        wait(&view, cx, |view| titles(view) == ["Momo"]);
+        cx.simulate_keystrokes("down");
+        wait(&view, cx, |view| view.details.is_some());
+        cx.simulate_keystrokes("delete");
+        wait(&view, cx, |view| {
+            view.shelf.books.len() == 1 && view.shown.is_empty()
+        });
+        assert!(view.read_with(cx, |view, _| view.details.is_none()));
+
+        cx.simulate_keystrokes(secondary!("z"));
+        wait(&view, cx, |view| view.shelf.books.len() == 2);
+        cx.simulate_keystrokes(secondary!("f"));
+        cx.simulate_keystrokes("escape");
+        wait(&view, cx, |view| titles(view) == ["Dune", "Momo"]);
+    }
+
+    #[gpui::test]
+    fn restores_the_only_book(cx: &mut TestAppContext) {
+        let (_folder, view, mut cx) = open(["Momo"], cx);
+        let cx = &mut cx;
+        cx.simulate_keystrokes("down");
+        wait(&view, cx, |view| view.details.is_some());
+        cx.simulate_keystrokes("delete");
+        wait(&view, cx, |view| view.shelf.books.is_empty());
+        cx.simulate_keystrokes(secondary!("z"));
+        wait(&view, cx, |view| view.shelf.books.len() == 1);
+    }
+
+    #[gpui::test]
+    fn saves_what_was_typed_when_the_window_closes(cx: &mut TestAppContext) {
+        let (_folder, view, mut cx) = open(["Momo", "Dune"], cx);
+        let cx = &mut cx;
+        cx.simulate_keystrokes("down");
+        wait(&view, cx, |view| view.details.is_some());
+
+        view.update_in(cx, |view, window, cx| {
+            view.details.as_ref().unwrap().focus_notes(window, cx);
+        });
+        cx.simulate_input("né👨‍👩‍👧x");
+        cx.simulate_keystrokes("left backspace enter up shift-end delete");
+        assert!(cx.simulate_close());
+
+        assert_eq!(saved(&view, cx, "book:1")["notes"], "\nx");
+    }
+
+    #[gpui::test]
+    fn keeps_the_covers_of_three_screens(cx: &mut TestAppContext) {
+        let (_folder, view, mut cx) = open(vec!["Momo"; 500], cx);
+        let cx = &mut cx;
+        let is_ready = |view: &LibraryView| {
+            let screens = 2 * view.visible.len();
+            view.loading == 0 && view.pictures.len() == screens
+        };
+        wait(&view, cx, |view| !view.visible.is_empty() && is_ready(view));
+
+        // Drawing again must not load them again.
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked_with_frame();
+        assert!(view.read_with(cx, |view, _| is_ready(view)));
+
+        view.update(cx, |view, cx| {
+            view.scroll.scroll_to_item(20, ScrollStrategy::Top);
+            cx.notify();
+        });
+        wait(&view, cx, |view| {
+            view.visible.contains(&(21 * view.columns))
+        });
+        wait(&view, cx, |view| {
+            view.loading == 0 && view.pictures.len() == 3 * view.visible.len()
+        });
+    }
+}

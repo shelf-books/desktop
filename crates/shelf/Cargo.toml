@@ -8,8 +8,21 @@ license.workspace = true
 publish = false
 
 [dependencies]
-image = { version = "0.25", default-features = false }
-memchr = "2.8"
+anyhow = "1.0"
+dirs = "6.0"
+futures = "0.3"
+heifer = { version = "1.11", default-features = false, features = ["avif", "image"] }
+jiff = "1.1"
+library = { path = "../library" }
+serde_json = "1.0"
+sys-locale = "0.3"
+tempfile = "3.27"
+unicode-segmentation = "1.14"
+
+[dependencies.image]
+version = "0.25"
+default-features = false
+features = ["bmp", "gif", "jpeg", "png", "webp"]
 
 # Uses 70 MB less than 0.3.0. Go back to a version once one is released.
 [dependencies.gpui]
@@ -20,3 +33,11 @@ rev = "dae5f99965b8da7f845223060411f6ad9058de72"
 git = "https://github.com/zed-industries/gpui"
 rev = "dae5f99965b8da7f845223060411f6ad9058de72"
 features = ["font-kit", "wayland", "x11"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+[dev-dependencies.gpui]
+git = "https://github.com/zed-industries/gpui"
+rev = "dae5f99965b8da7f845223060411f6ad9058de72"
+features = ["test-support"]

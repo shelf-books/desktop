@@ -1,7 +1,14 @@
 // Copyright the Shelf contributors
 // SPDX-License-Identifier: MIT
 
-use crate::{Fields, Found, Library, change, fields, follow, is_book, shelf::plain};
+use crate::{
+    Catalogue, Fields, Found, Library,
+    catalogue::cover_address,
+    change, fields,
+    folder::{MAX_COVER, is_cover_address},
+    follow, is_book,
+    shelf::plain,
+};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, params};
 use sanitize_filename::{Options, sanitize_with_options};
@@ -15,7 +22,7 @@ use std::{
     time::SystemTime,
 };
 use tempfile::NamedTempFile;
-use walkdir::WalkDir;
+use walkdir::{DirEntry, WalkDir};
 
 pub(crate) const MAX_BOOK: u64 = 512 * 1024 * 1024;
 /// Windows allows 260 characters for the whole path.
@@ -23,6 +30,13 @@ const MAX_NAME: usize = 100;
 
 /// Finds a book by ISBN, title and author, such as `Catalogue::find`.
 pub type Find<'a> = &'a dyn Fn(&str, &str, &str) -> Option<Found>;
+
+/// Where the picture of a book can come from.
+pub enum Cover {
+    Picture(PathBuf),
+    Book(PathBuf),
+    Online(String),
+}
 
 /// The books of the library by the hash of their file and by title and author.
 pub(crate) struct Known {
@@ -38,7 +52,56 @@ pub(crate) struct Source {
     pub is_copied: bool,
 }
 
+impl Cover {
+    pub fn load(&self, catalogue: &Catalogue) -> Result<Vec<u8>> {
+        match self {
+            Cover::Picture(path) => read(path, MAX_COVER),
+            Cover::Online(address) => catalogue.picture(address),
+            Cover::Book(path) => {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let book = formats::open(read(path, MAX_BOOK)?, &name)?;
+                book.cover.context("The book has no cover")
+            }
+        }
+    }
+}
+
+/// The files, and all EPUB files inside of the folders.
+pub fn find_books(paths: &[PathBuf]) -> Vec<PathBuf> {
+    let is_epub = |path: &Path| {
+        let extension = path.extension().unwrap_or_default();
+        extension.eq_ignore_ascii_case("epub")
+    };
+    let entries = paths.iter().flat_map(WalkDir::new).flatten();
+    let files = entries.filter(|entry| {
+        let is_given = entry.depth() == 0;
+        entry.file_type().is_file() && (is_given || is_epub(entry.path()))
+    });
+    files.map(DirEntry::into_path).collect()
+}
+
 impl Library {
+    /// All covers of a book, the best first.
+    pub fn covers(&self, item: &str) -> Result<Vec<Cover>> {
+        let book = self.store.item(item)?;
+        let mut covers = Vec::new();
+
+        // Both come from other devices, so they could be any path or address.
+        let is_hash = |it: &&str| it.bytes().all(|byte| byte.is_ascii_hexdigit());
+        let chosen = text(&book, "cover").filter(is_hash);
+        covers.extend(chosen.map(|hash| Cover::Picture(self.covers.join(hash))));
+        let address = text(&book, "coverUrl").filter(|it| is_cover_address(it));
+        covers.extend(address.map(|it| Cover::Online(it.into())));
+
+        covers.extend(self.file(item)?.map(Cover::Book));
+        if let Some(id) = item.strip_prefix("work:") {
+            let language = text(&book, "language").unwrap_or("en");
+            let language = language.split('-').next().unwrap_or_default();
+            covers.push(Cover::Online(cover_address(id, language)));
+        }
+        Ok(covers)
+    }
+
     /// Adds files as one step for `undo` and returns the book of each.
     pub fn add(&mut self, paths: &[PathBuf], find: Find) -> Result<Vec<Result<String>>> {
         let mut known = self.known()?;

@@ -1,7 +1,7 @@
 // Copyright the Shelf contributors
 // SPDX-License-Identifier: MIT
 
-use library::{Change, Library};
+use library::{Change, Library, Order};
 use serde_json::{Value, json};
 use std::{fs, path::Path};
 use tempfile::TempDir;
@@ -211,13 +211,13 @@ fn removals_go_both_ways() {
     phone["entries"] = json!([]);
     phone["removed"] = json!({ "27": MARCH + 1 });
     desk.sync(phone.clone());
-    assert!(desk.library.shelf().unwrap().books.is_empty());
+    assert!(desk.library.shelf(Order::Added).unwrap().books.is_empty());
 
     phone["entries"] = json!([
         { "work": 27, "shelf": "Want", "updated": MARCH + 2, "title": "Tide" }
     ]);
     desk.sync(phone);
-    assert_eq!(desk.library.shelf().unwrap().books.len(), 1);
+    assert_eq!(desk.library.shelf(Order::Added).unwrap().books.len(), 1);
 }
 
 #[test]
@@ -278,7 +278,7 @@ fn books_linked_on_the_phone_become_one() {
     phone["edited"] = json!({ "42": MARCH });
     let ours = desk.sync(phone.clone());
 
-    assert_eq!(desk.library.shelf().unwrap().books.len(), 2);
+    assert_eq!(desk.library.shelf(Order::Added).unwrap().books.len(), 2);
     assert_eq!(desk.item("work:42")["file"], "ab");
     assert_eq!(desk.item("book:5")["same"], "work:42");
     assert_eq!(desk.library.marks("bookmark", "work:42").unwrap().len(), 1);
@@ -356,7 +356,7 @@ fn broken_files_are_named_and_change_nothing() {
     let mut unreadable = desk.library.sync_folder(&desk.shared("")).unwrap();
     unreadable.sort();
     assert_eq!(unreadable, ["shelf-sync-deep.json", "shelf-sync-half.json"]);
-    assert_eq!(desk.library.shelf().unwrap().books.len(), 1);
+    assert_eq!(desk.library.shelf(Order::Added).unwrap().books.len(), 1);
     let ours = written(&desk.shared("shelf-sync-desk.json"));
     assert_eq!(ours["entries"][0]["shelf"], "Want");
 }

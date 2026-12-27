@@ -101,6 +101,19 @@ impl Store {
             .collect()
     }
 
+    /// Item, name and value of all fields whose name starts with the prefix.
+    pub fn fields(&self, prefix: &str) -> Result<Vec<(String, String, Value)>> {
+        self.connection
+            .prepare_cached(
+                "SELECT item, field, value FROM fields
+                 WHERE field >= ?1 AND field < ?1 || char(0x10FFFF) AND value <> 'null'",
+            )?
+            .query_and_then([prefix], |row| {
+                Ok((row.get(0)?, row.get(1)?, json(row, 2)?))
+            })?
+            .collect()
+    }
+
     /// All items whose id starts with the prefix, also removed ones.
     pub fn items(&self, prefix: &str) -> Result<Vec<String>> {
         let items = self

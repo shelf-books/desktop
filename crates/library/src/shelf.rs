@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 use memchr::memmem::Finder;
-use std::ops::Range;
+use std::{cmp::Reverse, ops::Range};
 use unicode_normalization::UnicodeNormalization;
 
 pub struct Book {
@@ -12,6 +12,26 @@ pub struct Book {
     /// `Reading`, `Want`, `Read`, `Abandoned` or empty.
     pub shelf: String,
     pub added: i64,
+    /// The fields of the lists it is on, such as `list:favourites`.
+    pub lists: Vec<String>,
+}
+
+impl Book {
+    /// Whether it is on a shelf or list. All books are on the one without a name.
+    pub fn is_on(&self, place: &str) -> bool {
+        place.is_empty() || self.shelf == place || self.lists.iter().any(|it| it == place)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Order {
+    /// The newest first.
+    #[default]
+    Added,
+    Title,
+    /// By the last name of the first author.
+    Author,
+    Shelf,
 }
 
 /// What lists and the search need of all books.
@@ -24,10 +44,28 @@ pub struct Shelf {
 }
 
 impl Shelf {
-    pub(crate) fn push(&mut self, book: Book) {
-        self.text += &plain(&format!("{} {}\n", book.title, book.author));
-        self.line_ends.push(self.text.len());
-        self.books.push(book);
+    pub(crate) fn new(mut books: Vec<Book>, order: Order) -> Shelf {
+        books.sort_by_key(|book| Reverse(book.added));
+        match order {
+            Order::Added => {}
+            Order::Title => books.sort_by_cached_key(|book| plain(&book.title)),
+            Order::Author => books.sort_by_cached_key(|book| {
+                let first = book.author.split(',').next().unwrap_or_default();
+                let last_name = first.split_whitespace().next_back().unwrap_or_default();
+                (plain(last_name), plain(&book.author), plain(&book.title))
+            }),
+            Order::Shelf => books.sort_by_key(|book| {
+                let shelves = ["Reading", "Want", "Read", "Abandoned"];
+                shelves.iter().position(|it| *it == book.shelf).unwrap_or(4)
+            }),
+        }
+
+        let mut shelf = Shelf::default();
+        for book in &books {
+            shelf.text += &plain(&format!("{} {}\n", book.title, book.author));
+            shelf.line_ends.push(shelf.text.len());
+        }
+        Shelf { books, ..shelf }
     }
 
     /// The indexes of all books that have every word.
@@ -35,7 +73,7 @@ impl Shelf {
         let query = plain(query);
         let mut words: Vec<_> = query.split_whitespace().collect();
         // Long words are rare, so few lines need a second look.
-        words.sort_by_key(|word| std::cmp::Reverse(word.len()));
+        words.sort_by_key(|word| Reverse(word.len()));
         let Some((longest, others)) = words.split_first() else {
             return (0..self.books.len()).collect();
         };

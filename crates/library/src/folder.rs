@@ -27,7 +27,7 @@ use tempfile::NamedTempFile;
 use unicode_normalization::UnicodeNormalization;
 
 const MAX_FILE: u64 = 64 * 1024 * 1024;
-const MAX_COVER: u64 = 16 * 1024 * 1024;
+pub(crate) const MAX_COVER: u64 = 16 * 1024 * 1024;
 
 const TEXTS: [&str; 6] = ["title", "author", "language", "isbn", "review", "notes"];
 /// Android refuses a whole file if one number is too large for it.
@@ -245,7 +245,7 @@ fn is_sync_file(name: &str) -> bool {
     device.is_some_and(|it| !it.is_empty() && it.bytes().all(is_word))
 }
 
-fn is_cover_address(address: &str) -> bool {
+pub(crate) fn is_cover_address(address: &str) -> bool {
     COVER_HOSTS.iter().any(|host| address.starts_with(host))
 }
 
