@@ -670,7 +670,7 @@ impl LibraryView {
             let is_open = field == self.open_place;
             let color = if is_open { theme.accent } else { theme.muted };
             let entry = theme
-                .button(name.clone(), format!("{name}, {count}"), is_open)
+                .button(field.clone(), format!("{name}, {count}"), is_open)
                 .on_click(cx.listener(move |view, _, _, cx| {
                     view.open_place = field.clone();
                     view.scroll.scroll_to_item(0, ScrollStrategy::Top);
