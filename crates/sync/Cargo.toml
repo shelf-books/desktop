@@ -1,0 +1,23 @@
+[package]
+name = "sync"
+version.workspace = true
+edition.workspace = true
+description = "Store of a library that merges the changes of several devices"
+repository.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+anyhow = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+
+# Without float_roundtrip a number can change a little on its way between two devices.
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
+
+[dependencies.rusqlite]
+version = "0.44"
+default-features = false
+features = ["bundled", "cache"]
+
+[dev-dependencies]
+fastrand = "2.5"
