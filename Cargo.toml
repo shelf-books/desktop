@@ -1,0 +1,8 @@
+[package]
+name = "shelf"
+version = "0.1.0"
+edition = "2024"
+description = "Book app for Windows, Linux and macOS"
+repository = "https://github.com/shelf-books/desktop"
+license = "MIT"
+publish = false
