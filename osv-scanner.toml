@@ -1,0 +1,21 @@
+# All of these are unmaintained, without a known problem. GPUI needs them.
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2024-0436"
+reason = "paste: listed in Cargo.lock for an unused feature, never compiled."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0192"
+reason = "ttf-parser: only reads the fonts installed on the computer."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0370"
+reason = "zvariant: only talks to the desktop of the same user. It moved into zbus 6."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0371"
+reason = "zbus_names: only talks to the desktop of the same user. It moved into zbus 6."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0372"
+reason = "zvariant_derive: only runs during the build. It moved into zbus 6."

@@ -51,3 +51,18 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+
+  fuzz:
+    runs-on: ubuntu-latest
+    env:
+      RUSTUP_TOOLCHAIN: nightly-2026-12-20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - run: cargo install cargo-fuzz --version 0.13.2 --locked
+      - run: mkdir -p fuzz/corpus/book
+      - run: >
+          cargo fuzz run -a book fuzz/corpus/book fuzz/seeds/book
+          -- -max_total_time=60 -timeout=20

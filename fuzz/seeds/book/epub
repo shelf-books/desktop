@@ -1,0 +1,16 @@
+<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>~
+<package><metadata><dc:title>Salt &amp; Paper</dc:title><dc:creator>Ada</dc:creator>
+<dc:language>de</dc:language><dc:identifier>urn:isbn:9783161484100</dc:identifier>
+<meta name="cover" content="c"/></metadata><manifest>
+<item id="n" href="contents.xhtml" properties="nav"/>
+<item id="c" href="text.xhtml"/></manifest>
+<spine page-progression-direction="rtl"><itemref idref="c"/></spine></package>~
+<html><body><nav epub:type="toc"><ol><li><a href="text.xhtml">One</a><ol><li>
+<a href="text.xhtml#b">Two</a></li></ol></li></ol></nav></body></html>~
+<html><head><link rel="stylesheet" href="style.css"/><style>p{color:red}</style></head>
+<body dir="rtl"><h1 id="a">Kapitel</h1><p class="x">Erste <i>Zeile</i><br/>é&#8217;s</p>
+<ul><li id="b">Punkt</li></ul><blockquote>Zitat</blockquote><hr/><pre>a  b</pre>
+<table><tr><td>1</td><td>2</td></tr></table><img src="a.png" alt="Bild"/>
+<ruby>漢<rt>かん</rt></ruby></body></html>~
+.x, p > i { text-align: center; font-weight: bold } /* a */ @media print { p {} }
+h1 { page-break-before: always; display: none !important }

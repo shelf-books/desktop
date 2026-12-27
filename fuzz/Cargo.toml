@@ -1,0 +1,19 @@
+[package]
+name = "fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+formats = { path = "../crates/formats" }
+libfuzzer-sys = "0.4"
+zip = { version = "9.10", default-features = false }
+
+[[bin]]
+name = "book"
+path = "fuzz_targets/book.rs"
+test = false
+bench = false
