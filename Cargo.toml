@@ -6,3 +6,13 @@ description = "Book app for Windows, Linux and macOS"
 repository = "https://github.com/shelf-books/desktop"
 license = "MIT"
 publish = false
+
+[dependencies]
+gpui = "0.3"
+gpui_platform = { version = "0.3", features = ["font-kit", "wayland", "x11"] }
+image = { version = "0.25", default-features = false }
+memchr = "2.8"
+
+[profile.release]
+lto = "thin"
+strip = true
