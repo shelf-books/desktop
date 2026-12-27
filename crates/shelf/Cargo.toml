@@ -1,0 +1,22 @@
+[package]
+name = "shelf"
+version.workspace = true
+edition.workspace = true
+description = "Book app for Windows, Linux and macOS"
+repository.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+image = { version = "0.25", default-features = false }
+memchr = "2.8"
+
+# Uses 70 MB less than 0.3.0. Go back to a version once one is released.
+[dependencies.gpui]
+git = "https://github.com/zed-industries/gpui"
+rev = "dae5f99965b8da7f845223060411f6ad9058de72"
+
+[dependencies.gpui_platform]
+git = "https://github.com/zed-industries/gpui"
+rev = "dae5f99965b8da7f845223060411f6ad9058de72"
+features = ["font-kit", "wayland", "x11"]
