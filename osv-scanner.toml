@@ -1,4 +1,5 @@
-# All of these are unmaintained, without a known problem. GPUI needs them.
+# Every entry says why the problem cannot reach readers. All but zbus are unmaintained,
+# without a known problem.
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2024-0436"
@@ -19,3 +20,11 @@ reason = "zbus_names: only talks to the desktop of the same user. It moved into 
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0372"
 reason = "zvariant_derive: only runs during the build. It moved into zbus 6."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0543"
+reason = "chrono: iroh needs it to watch the network."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0724"
+reason = "zbus: only programs of the same user can cut off the screen reader. AccessKit needs 5."
