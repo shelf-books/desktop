@@ -1,5 +1,5 @@
 PRAGMA journal_mode = WAL;
-PRAGMA synchronous = NORMAL;
+PRAGMA synchronous = FULL;
 
 CREATE TABLE IF NOT EXISTS fields (
     item TEXT, field TEXT, value TEXT,

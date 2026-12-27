@@ -1,207 +1,323 @@
 // Copyright the Shelf contributors
 // SPDX-License-Identifier: MIT
 
-use anyhow::Result;
-use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_json::{Map, Value};
-use std::{collections::BTreeMap, path::Path, time::SystemTime};
+mod connection;
+mod devices;
+mod files;
+mod pairing;
+mod store;
+#[cfg(test)]
+mod tests;
 
-/// The highest number known of each device.
-pub type Have = BTreeMap<String, i64>;
+use anyhow::{Result, bail, ensure};
+use connection::{Session, advance};
+use devices::Devices;
+use files::Transfer;
+use iroh::SecretKey;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard},
+    time::{Duration, SystemTime},
+};
+pub use store::{Change, Have, Stamped, Store};
+use tokio::{runtime::Runtime, sync::watch, time::timeout};
+use tokio_util::sync::CancellationToken;
 
-pub struct Change {
-    pub item: String,
-    pub set: Map<String, Value>,
-    /// Only for old data: when it was last edited, in milliseconds since 1970.
-    pub time: Option<i64>,
+/// What the apps translate. Every other error is "storage".
+#[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
+pub enum Error {
+    #[error("wrong_code")]
+    WrongCode,
+    #[error("refused")]
+    Refused,
+    #[error("offline")]
+    Offline,
+    #[error("clock_off")]
+    ClockOff,
+    #[error("read_only")]
+    ReadOnly,
+    #[error("cancelled")]
+    Cancelled,
+    #[error("not_found")]
+    NotFound,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Right {
+    Read,
+    Work,
+    Manage,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Stamped {
-    pub device: String,
-    pub number: i64,
-    pub time: (i64, i64),
-    pub item: String,
-    pub set: Map<String, Value>,
+pub struct Library {
+    pub id: String,
+    pub name: String,
+    pub right: Right,
 }
 
-pub struct Store {
-    connection: Connection,
-    device: String,
+#[derive(Debug, Serialize)]
+pub struct Device {
+    pub id: String,
+    pub name: String,
+    pub connected: bool,
+    /// When it was last connected, in milliseconds since 1970.
+    pub seen: i64,
+    pub clock_off: bool,
 }
 
-impl Store {
-    pub fn open(path: &Path, device: &str) -> Result<Store> {
-        let mut connection = Connection::open(path)?;
-        connection.execute_batch(include_str!("schema.sql"))?;
+/// Keeps the libraries in a folder the same as on all paired devices. Functions that wait
+/// block, until `stop` ends them.
+pub struct Sync {
+    inner: Arc<Inner>,
+    runtime: Runtime,
+}
 
-        // A transaction that reads before it writes fails if another one wrote meanwhile.
-        connection.set_transaction_behavior(TransactionBehavior::Immediate);
+struct Inner {
+    directory: PathBuf,
+    name: String,
+    key: SecretKey,
+    devices: Devices,
+    session: Mutex<Option<Session>>,
+    transfers: Mutex<HashMap<String, Transfer>>,
+    /// What each device has of each library, so nothing goes back to where it came from.
+    known: Mutex<HashMap<(String, String), Have>>,
+    /// Tells that a library has new changes.
+    changed: watch::Sender<()>,
+    /// Tells that trying to connect again is worth it.
+    awake: watch::Sender<()>,
+    stop: Mutex<CancellationToken>,
+}
 
-        let device = device.to_owned();
-        Ok(Store { connection, device })
+#[derive(Deserialize)]
+#[serde(tag = "call", rename_all = "snake_case")]
+enum Call {
+    Start,
+    Stop,
+    NetworkChanged,
+    Pair {
+        code: String,
+    },
+    Set {
+        library: String,
+        changes: Vec<Change>,
+    },
+    Changes {
+        library: String,
+        after: Have,
+        timeout: u64,
+    },
+    ShareFile {
+        path: PathBuf,
+    },
+    FetchFile {
+        sha256: String,
+        target: PathBuf,
+    },
+    Progress {
+        sha256: String,
+    },
+    Cancel {
+        sha256: String,
+    },
+    Devices,
+    Remove {
+        device: String,
+    },
+}
+
+impl Sync {
+    pub fn open(directory: &Path, device_name: &str) -> Result<Sync> {
+        std::fs::create_dir_all(directory)?;
+        let devices = Devices::open(&directory.join("devices.db"))?;
+        let inner = Inner {
+            directory: directory.to_owned(),
+            name: device_name.to_owned(),
+            key: devices.key()?,
+            devices,
+            session: Mutex::default(),
+            transfers: Mutex::default(),
+            known: Mutex::default(),
+            changed: watch::Sender::default(),
+            awake: watch::Sender::default(),
+            stop: Mutex::default(),
+        };
+        Ok(Sync {
+            inner: Arc::new(inner),
+            runtime: Runtime::new()?,
+        })
+    }
+
+    /// All functions an app needs, with JSON: `{"call": "remove", "device": "7f3a…"}`
+    /// answers `{"ok": null}` or `{"error": "storage"}`.
+    pub fn call(&self, request: &str) -> String {
+        let answer = match self.answer(request) {
+            Ok(value) => json!({ "ok": value }),
+            Err(error) => match error.downcast_ref::<Error>() {
+                Some(word) => json!({ "error": word.to_string() }),
+                None => json!({ "error": "storage" }),
+            },
+        };
+        answer.to_string()
+    }
+
+    fn answer(&self, request: &str) -> Result<Value> {
+        Ok(match serde_json::from_str(request)? {
+            Call::Start => json!(self.start()?),
+            Call::Stop => json!(self.stop()),
+            Call::NetworkChanged => json!(self.network_changed()),
+            Call::Pair { code } => {
+                let (device, libraries) = self.pair(&code)?;
+                json!({ "device": device, "libraries": libraries })
+            }
+            Call::Set { library, changes } => json!(self.set(&library, changes)?),
+            Call::Changes {
+                library,
+                after,
+                timeout,
+            } => {
+                let timeout = Duration::from_millis(timeout);
+                let (changes, after) = self.changes(&library, after, timeout)?;
+                json!({ "changes": changes, "after": after })
+            }
+            Call::ShareFile { path } => json!(self.share_file(&path)?),
+            Call::FetchFile { sha256, target } => {
+                json!(self.fetch_file(&sha256, &target)?)
+            }
+            Call::Progress { sha256 } => json!(self.progress(&sha256)),
+            Call::Cancel { sha256 } => json!(self.cancel(&sha256)),
+            Call::Devices => json!(self.devices()?),
+            Call::Remove { device } => json!(self.remove(&device)?),
+        })
+    }
+
+    /// Stays connected to all paired devices.
+    pub fn start(&self) -> Result<()> {
+        self.runtime.block_on(self.inner.clone().start())
+    }
+
+    pub fn stop(&self) {
+        std::mem::take(&mut *lock(&self.inner.stop)).cancel();
+        let session = lock(&self.inner.session).take();
+        if let Some(session) = session {
+            self.runtime.block_on(session.endpoint.close());
+        }
+    }
+
+    /// Tries again at once.
+    pub fn network_changed(&self) {
+        if let Some(endpoint) = self.inner.endpoint() {
+            self.runtime.block_on(endpoint.network_change());
+        }
+        self.inner.awake.send_replace(());
+    }
+
+    /// Shows a code and waits for one device. `choose` gets its name and returns the
+    /// libraries it may use, or none to refuse it.
+    pub fn offer(
+        &self,
+        show: impl FnOnce(&str),
+        choose: impl FnOnce(&str) -> Vec<Library>,
+    ) -> Result<()> {
+        self.wait(self.inner.offer(show, choose))
+    }
+
+    /// Pairs by the code of another device. Returns its name and the libraries it shares.
+    pub fn pair(&self, code: &str) -> Result<(String, Vec<Library>)> {
+        self.wait(self.inner.pair(code))
     }
 
     /// Records changes made on this device, all or none.
-    pub fn set(&self, changes: Vec<Change>) -> Result<()> {
-        let transaction = self.connection.unchecked_transaction()?;
-        let now = SystemTime::UNIX_EPOCH.elapsed()?.as_millis() as i64;
-        let time = self.next_time(now)?;
-        let mut number = self.have()?.get(&self.device).copied().unwrap_or(0);
-
-        for change in changes {
-            let known = self.item(&change.item)?;
-            let mut set = change.set;
-            set.retain(|field, value| known.get(field).unwrap_or(&Value::Null) != value);
-            if set.is_empty() {
-                continue;
-            }
-
-            number = now.max(number.saturating_add(1));
-            self.record(&Stamped {
-                device: self.device.clone(),
-                number,
-                time: change.time.map_or(time, |old| (old.min(now), 0)),
-                item: change.item,
-                set,
-            })?;
-        }
-        Ok(transaction.commit()?)
-    }
-
-    /// The fields of an item, without cleared ones.
-    pub fn item(&self, item: &str) -> Result<Map<String, Value>> {
-        self.connection
-            .prepare_cached(
-                "SELECT json_group_object(field, json(value)) FROM fields
-                 WHERE item = ? AND value <> 'null'",
-            )?
-            .query_one([item], |row| Ok(json(row, 0)))?
-    }
-
-    /// One field of all items that have it.
-    pub fn field(&self, field: &str) -> Result<Vec<(String, Value)>> {
-        self.connection
-            .prepare_cached(
-                "SELECT item, value FROM fields WHERE field = ? AND value <> 'null'",
-            )?
-            .query_and_then([field], |row| Ok((row.get(0)?, json(row, 1)?)))?
-            .collect()
-    }
-
-    /// All items whose id starts with the prefix, also removed ones.
-    pub fn items(&self, prefix: &str) -> Result<Vec<String>> {
-        let items = self
-            .connection
-            .prepare_cached(
-                "SELECT DISTINCT item FROM fields
-                 WHERE item >= ?1 AND item < ?1 || char(0x10FFFF) AND value <> 'null'",
-            )?
-            .query_map([prefix], |row| row.get(0))?
-            .collect::<Result<_, _>>()?;
-        Ok(items)
-    }
-
-    /// Changes another device lacks. Those of each device are in the order of their
-    /// numbers, so `have` stays true if only the first of them arrive.
-    pub fn missing(&self, have: &Have, limit: u32) -> Result<Vec<Stamped>> {
-        let mut statement = self.connection.prepare_cached(
-            "SELECT number, time, counter, item, json_group_object(field, json(value))
-             FROM fields WHERE device = ? AND number > ?
-             GROUP BY number, item ORDER BY number, item LIMIT ?",
-        )?;
-        let mut changes = Vec::new();
-
-        for device in self.have()?.into_keys() {
-            let known = have.get(&device).unwrap_or(&0);
-            let rest = limit - changes.len() as u32;
-            let rows = statement.query_and_then(params![device, known, rest], |row| {
-                Ok(Stamped {
-                    device: device.clone(),
-                    number: row.get(0)?,
-                    time: (row.get(1)?, row.get(2)?),
-                    item: row.get(3)?,
-                    set: json(row, 4)?,
-                })
-            })?;
-            changes.extend(rows.collect::<Result<Vec<_>>>()?);
-        }
-        Ok(changes)
-    }
-
-    /// Takes over changes from `missing` of another device, all or none.
-    pub fn merge(&self, changes: &[Stamped]) -> Result<()> {
-        let transaction = self.connection.unchecked_transaction()?;
-        for change in changes {
-            self.record(change)?;
-        }
-        Ok(transaction.commit()?)
-    }
-
-    pub fn have(&self) -> Result<Have> {
-        let have = self
-            .connection
-            .prepare_cached("SELECT device, highest FROM have")?
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .collect::<Result<_, _>>()?;
-        Ok(have)
-    }
-
-    fn next_time(&self, now: i64) -> Result<(i64, i64)> {
-        let latest: Option<(i64, i64)> = self
-            .connection
-            .prepare_cached(
-                "SELECT time, counter FROM fields WHERE time >= ?
-                 ORDER BY time DESC, counter DESC LIMIT 1",
-            )?
-            .query_row([now], |row| Ok((row.get(0)?, row.get(1)?)))
-            .optional()?;
-
-        Ok(latest.map_or((now, 0), |(time, counter)| {
-            (time, counter.saturating_add(1))
-        }))
-    }
-
-    fn record(&self, change: &Stamped) -> Result<()> {
-        let (time, counter) = change.time;
-
-        // Pages from before pairing were counted on several devices: the highest wins.
-        let mut statement = self.connection.prepare_cached(
-            "INSERT INTO fields (item, field, value, time, counter, device, number)
-             VALUES (?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT DO UPDATE SET
-                 value = excluded.value, time = excluded.time, counter = excluded.counter,
-                 device = excluded.device, number = excluded.number
-             WHERE (
-                 iif(item GLOB 'day:*:before' AND field = 'pages',
-                     excluded.value - value, 0),
-                 excluded.time, excluded.counter, excluded.device, excluded.number
-             ) > (0, time, counter, device, number)",
-        )?;
-        for (field, value) in &change.set {
-            let value = value.to_string();
-            statement.execute(params![
-                change.item,
-                field,
-                value,
-                time,
-                counter,
-                change.device,
-                change.number
-            ])?;
-        }
-
-        self.connection
-            .prepare_cached(
-                "INSERT INTO have VALUES (?, ?) ON CONFLICT DO UPDATE
-                 SET highest = max(highest, excluded.highest)",
-            )?
-            .execute(params![change.device, change.number])?;
+    pub fn set(&self, library: &str, changes: Vec<Change>) -> Result<()> {
+        ensure!(!self.inner.devices.is_read_only(library)?, Error::ReadOnly);
+        self.inner.store(library)?.set(changes)?;
+        self.inner.changed.send_replace(());
         Ok(())
+    }
+
+    /// Waits for changes of other devices. Returns up to 1,000 and the next `after`.
+    pub fn changes(
+        &self,
+        library: &str,
+        mut after: Have,
+        limit: Duration,
+    ) -> Result<(Vec<Change>, Have)> {
+        after.insert(self.inner.key.public().to_string(), i64::MAX);
+        let changes = self.wait(async {
+            let changes = timeout(limit, self.inner.wait_for_changes(library, &after));
+            changes.await.unwrap_or(Ok(Vec::new()))
+        })?;
+
+        advance(&mut after, &changes);
+        let changes = changes.into_iter();
+        let changes = changes.map(|Stamped { item, set, .. }| Change {
+            item,
+            set,
+            time: None,
+        });
+        Ok((changes.collect(), after))
+    }
+
+    pub fn devices(&self) -> Result<Vec<Device>> {
+        let session = lock(&self.inner.session);
+        let devices = self.inner.devices.list()?.into_iter();
+        Ok(devices
+            .map(|(id, name, seen)| {
+                let peer = session.as_ref().and_then(|session| session.peers.get(&id));
+                let connected = peer.is_some_and(|peer| peer.is_connected());
+                Device {
+                    connected,
+                    seen: if connected { now() } else { seen },
+                    clock_off: peer.is_some_and(|peer| peer.clock_off),
+                    id,
+                    name,
+                }
+            })
+            .collect())
+    }
+
+    /// Ends all access of a device.
+    pub fn remove(&self, device: &str) -> Result<()> {
+        self.inner.devices.remove(device)?;
+        if let Some(session) = &mut *lock(&self.inner.session) {
+            session.peers.remove(device);
+        }
+        Ok(())
+    }
+
+    fn wait<T>(&self, work: impl Future<Output = Result<T>>) -> Result<T> {
+        let stop = lock(&self.inner.stop).clone();
+        self.runtime.block_on(async {
+            match stop.run_until_cancelled(work).await {
+                Some(result) => result,
+                None => bail!(Error::Cancelled),
+            }
+        })
     }
 }
 
-fn json<T: DeserializeOwned>(row: &Row, column: usize) -> Result<T> {
-    Ok(serde_json::from_str(row.get_ref(column)?.as_str()?)?)
+impl Inner {
+    fn store(&self, library: &str) -> Result<Store> {
+        // The id can come from another device and becomes the name of a file.
+        let is_safe = |byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f' | b'-');
+        let is_valid = (1..=64).contains(&library.len()) && library.bytes().all(is_safe);
+        ensure!(is_valid, "{library:?} is no id of a library");
+
+        let path = self.directory.join(format!("{library}.db"));
+        Store::open(&path, &self.key.public().to_string())
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .expect("no thread panics while it holds a lock")
+}
+
+fn now() -> i64 {
+    let since = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default();
+    since.as_millis() as i64
 }
