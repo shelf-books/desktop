@@ -1,7 +1,7 @@
 // Copyright the Shelf contributors
 // SPDX-License-Identifier: MIT
 
-use crate::books::{self, Book};
+use crate::books::{self, Library};
 use crate::measure::Measurement;
 use gpui::{
     AnyElement, Context, FocusHandle, FontWeight, KeyDownEvent, ObjectFit, RenderImage,
@@ -14,7 +14,6 @@ const COVER_WIDTH: f32 = 136.0;
 const COVER_HEIGHT: f32 = 204.0;
 const GAP: f32 = 24.0;
 const RAIL_WIDTH: f32 = 96.0;
-const KEPT_COVERS: usize = 200;
 
 const PAGES: [(&str, &str); 3] = [
     (
@@ -45,7 +44,7 @@ pub enum View {
 }
 
 pub struct Shelf {
-    pub books: Vec<Book>,
+    pub library: Library,
     pub view: View,
     pub scroll: UniformListScrollHandle,
     pub measurement: Option<Measurement>,
@@ -56,11 +55,14 @@ pub struct Shelf {
 }
 
 impl Shelf {
-    pub fn new(measurement: Option<Measurement>, cx: &mut Context<Self>) -> Self {
-        let books = books::invented();
+    pub fn new(
+        library: Library,
+        measurement: Option<Measurement>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         Self {
-            shown: (0..books.len()).collect(),
-            books,
+            shown: (0..library.books.len()).collect(),
+            library,
             view: View::Covers,
             scroll: UniformListScrollHandle::new(),
             measurement,
@@ -87,7 +89,7 @@ impl Shelf {
                 None => return,
             },
         }
-        self.shown = books::search(&self.books, &self.query);
+        self.shown = self.library.search(&self.query);
         let view = if self.view == View::Table {
             View::Table
         } else {
@@ -96,7 +98,7 @@ impl Shelf {
         self.show(view, cx);
     }
 
-    fn load_covers(&mut self, numbers: Vec<usize>, cx: &mut Context<Self>) {
+    fn load_covers(&mut self, numbers: Vec<usize>, scale: f32, cx: &mut Context<Self>) {
         let missing: Vec<_> = numbers
             .into_iter()
             .filter(|number| !self.covers.contains_key(number))
@@ -107,13 +109,15 @@ impl Shelf {
         self.covers
             .extend(missing.iter().map(|&number| (number, None)));
 
+        let [width, height] =
+            [COVER_WIDTH, COVER_HEIGHT].map(|side| (side * scale).ceil() as u32);
         cx.spawn(async move |shelf, cx| {
             let loaded = cx
                 .background_executor()
                 .spawn(async move {
                     missing
                         .into_iter()
-                        .map(|n| (n, Some(books::cover(n))))
+                        .map(|n| (n, Some(books::cover(n, width, height))))
                         .collect::<Vec<_>>()
                 })
                 .await;
@@ -126,11 +130,11 @@ impl Shelf {
     }
 
     fn drop_distant_covers(&mut self, visible: &Range<usize>, window: &mut Window) {
-        if self.covers.len() <= KEPT_COVERS {
+        let screen = visible.len();
+        if self.covers.len() <= 4 * screen {
             return;
         }
-        let near =
-            visible.start.saturating_sub(KEPT_COVERS / 4)..visible.end + KEPT_COVERS / 4;
+        let near = visible.start.saturating_sub(screen)..visible.end + screen;
         let kept: std::collections::HashSet<_> =
             near.filter_map(|place| self.shown.get(place)).collect();
         self.covers.retain(|number, cover| {
@@ -153,7 +157,11 @@ impl Shelf {
         self.drop_distant_covers(&visible, window);
         rows.map(|row| {
             let places = row * columns..((row + 1) * columns).min(self.shown.len());
-            self.load_covers(self.shown[places.clone()].to_vec(), cx);
+            self.load_covers(
+                self.shown[places.clone()].to_vec(),
+                window.scale_factor(),
+                cx,
+            );
             div()
                 .flex()
                 .gap(px(GAP))
@@ -167,7 +175,7 @@ impl Shelf {
 
     fn cover_card(&self, place: usize) -> impl IntoElement + use<> {
         let number = self.shown[place];
-        let book = &self.books[number];
+        let book = &self.library.books[number];
         let cover = self.covers.get(&number).cloned().flatten();
         div()
             .id(number)
@@ -195,7 +203,7 @@ impl Shelf {
 
     fn table_rows(&self, rows: Range<usize>) -> Vec<AnyElement> {
         rows.map(|place| {
-            let book = &self.books[self.shown[place]];
+            let book = &self.library.books[self.shown[place]];
             let year = SharedString::from(book.year.to_string());
             let cell = |id: &'static str, text: SharedString| {
                 div()

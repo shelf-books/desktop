@@ -1,7 +1,6 @@
 // Copyright the Shelf contributors
 // SPDX-License-Identifier: MIT
 
-use crate::books;
 use crate::window::{Shelf, View};
 use gpui::{Context, Window, px};
 use std::time::{Duration, Instant};
@@ -57,7 +56,7 @@ impl Shelf {
     fn measure_search(&self) {
         for query in ["s", "silent", "weber garden", "nothing like this"] {
             let start = Instant::now();
-            let found = books::search(&self.books, query).len();
+            let found = self.library.search(query).len();
             println!("search {query:?}: {found} books in {:?}", start.elapsed());
         }
     }
