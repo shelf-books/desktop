@@ -17,7 +17,13 @@ macro_rules! secondary {
 /// One of our icons, for `theme::icon`.
 macro_rules! icon {
     ($name:literal) => {
-        include_bytes!(concat!("../assets/icons/", $name, ".svg")).as_slice()
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/icons/",
+            $name,
+            ".svg"
+        ))
+        .as_slice()
     };
 }
 
@@ -28,6 +34,8 @@ mod field;
 mod folders;
 mod library_view;
 mod measure;
+mod pages;
+mod reader;
 mod texts;
 mod theme;
 
@@ -74,6 +82,7 @@ fn show(folders: Folders, measurement: Option<Measurement>) {
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         theme::load_fonts(cx);
         library_view::bind_keys(cx);
+        reader::bind_keys(cx);
         field::bind_keys(cx);
 
         let bounds = Bounds::centered(None, size(px(1280.0), px(820.0)), cx);

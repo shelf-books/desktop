@@ -3,7 +3,7 @@
 
 use crate::folders::Folders;
 use anyhow::{Context, Result, ensure};
-use gpui::RenderImage;
+use gpui::{DevicePixels, RenderImage, Size, SvgRenderer, SvgSize, size};
 use heifer::{Options, image_crate::HeifDecoder};
 use image::{
     DynamicImage, Frame, ImageReader, codecs::jpeg::JpegEncoder, imageops::FilterType,
@@ -58,13 +58,11 @@ impl Covers {
         };
 
         let [width, height] = [width, width * RATIO].map(|side| side.ceil() as u32);
-        let cover = cover.resize_to_fill(width, height, FilterType::Triangle);
-        let mut pixels = cover.into_rgba8();
-        for pixel in pixels.pixels_mut() {
-            // GPUI wants blue first.
-            pixel.0.swap(0, 2);
-        }
-        Ok(Arc::new(RenderImage::new([Frame::new(pixels)])))
+        Ok(rendered(cover.resize_to_fill(
+            width,
+            height,
+            FilterType::Triangle,
+        )))
     }
 
     /// Another one as soon as the book has another cover.
@@ -100,8 +98,61 @@ impl Covers {
     }
 }
 
+fn rendered(picture: DynamicImage) -> Arc<RenderImage> {
+    let mut pixels = picture.into_rgba8();
+    for pixel in pixels.pixels_mut() {
+        // GPUI wants blue first.
+        pixel.0.swap(0, 2);
+    }
+    Arc::new(RenderImage::new([Frame::new(pixels)]))
+}
+
+/// How large a picture in a book is.
+pub fn natural_size(bytes: &[u8], svg: &SvgRenderer) -> Result<Size<f32>> {
+    let (width, height) = if is_svg(bytes) {
+        let Size { width, height } = svg.parse_svg(bytes)?.intrinsic_size();
+        (width, height)
+    } else if is_heif(bytes) {
+        let picture = decode(bytes)?;
+        (picture.width() as f32, picture.height() as f32)
+    } else {
+        let reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
+        let (width, height) = reader.into_dimensions()?;
+        (width as f32, height as f32)
+    };
+    ensure!(width >= 1.0 && height >= 1.0, "The picture is empty");
+    Ok(size(width, height))
+}
+
+/// A picture in a book, in the size it is shown.
+pub fn picture(
+    bytes: &[u8],
+    size: Size<DevicePixels>,
+    svg: &SvgRenderer,
+) -> Result<Arc<RenderImage>> {
+    if is_svg(bytes) {
+        return Ok(svg.render_parsed(&svg.parse_svg(bytes)?, SvgSize::ExactSize(size))?);
+    }
+    let [width, height] = [size.width, size.height].map(|side| i32::from(side) as u32);
+    let picture = decode(bytes)?;
+    Ok(rendered(picture.resize_exact(
+        width,
+        height,
+        FilterType::Triangle,
+    )))
+}
+
+fn is_svg(bytes: &[u8]) -> bool {
+    let start = &bytes[..bytes.len().min(1024)];
+    String::from_utf8_lossy(start).contains("<svg")
+}
+
+fn is_heif(bytes: &[u8]) -> bool {
+    bytes.get(4..8) == Some(b"ftyp")
+}
+
 fn decode(bytes: &[u8]) -> Result<DynamicImage> {
-    if bytes.get(4..8) == Some(b"ftyp") {
+    if is_heif(bytes) {
         let options = Options::new()
             .with_max_threads(1)
             .with_max_pixels(MAX_PIXELS);

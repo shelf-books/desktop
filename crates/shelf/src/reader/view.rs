@@ -1,0 +1,689 @@
+// Copyright the Shelf contributors
+// SPDX-License-Identifier: MIT
+
+//! How an open book looks: pages, buttons, lists and menus.
+
+use super::*;
+
+impl Reader {
+    fn draw(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        for page in self.pages_in_view() {
+            let origin = bounds.origin + point(self.page_left(page, window), px(HEAD));
+            for piece in &self.pages.pages[page] {
+                self.draw_marks(piece, origin, window);
+                self.draw_piece(piece, origin, window, cx);
+            }
+        }
+    }
+
+    fn draw_marks(&self, piece: &Piece, origin: Point<Pixels>, window: &mut Window) {
+        let theme = self.theme();
+        let marks = self.marks_in_view().map(|mark| {
+            let color = rgb(MARK_COLORS[mark.color].1).alpha(0.4);
+            (mark.start()..mark.end, color, !mark.note.is_empty())
+        });
+        let selected = self
+            .selection
+            .iter()
+            .filter(|selection| selection.mark.is_none())
+            .map(|selection| (selection.range(), theme.accent.alpha(0.22), false));
+        let hit = self.hit.iter();
+        let hit = hit.filter(|(section, _)| *section == self.pages.section.number);
+        let hit = hit.map(|(_, range)| (range.clone(), theme.accent.alpha(0.22), false));
+        for (range, color, has_note) in marks.chain(selected).chain(hit) {
+            let part = part_of(&range, piece.block, piece.range.clone());
+            if part.is_empty() {
+                continue;
+            }
+            // Lower than the line, so lines stay apart.
+            let height = piece.bounds.size.height * 0.84;
+            let top = piece.bounds.top() + piece.bounds.size.height * 0.08;
+            for area in piece.boxes(&part) {
+                let area = Bounds::new(
+                    origin + point(area.start - px(1.0), top),
+                    size(area.end - area.start + px(2.0), height),
+                );
+                window.paint_quad(fill(area, color).corner_radii(px(2.0)));
+                let is_end = range.end == (piece.block, part.end);
+                if has_note && is_end {
+                    let dot = area.top_right() - point(px(2.0), px(3.0));
+                    let dot = Bounds::new(dot, size(px(6.0), px(6.0)));
+                    window.paint_quad(fill(dot, theme.accent).corner_radii(px(3.0)));
+                }
+            }
+        }
+    }
+
+    fn draw_piece(
+        &self,
+        piece: &Piece,
+        origin: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let theme = self.theme();
+        let area = piece.bounds + origin;
+        match &piece.content {
+            Content::Text { line, top, .. } | Content::Ruby { line, top } => {
+                let start = area.origin + point(px(0.0), *top);
+                let height = area.size.height;
+                line.paint(start, height, TextAlign::Left, None, window, cx)
+                    .ok();
+            }
+            Content::Rule => window.paint_quad(fill(area, theme.muted.alpha(0.5))),
+            Content::Picture(path) => {
+                let Some((_, Picture::Ready(picture))) = self.pictures.get(path) else {
+                    return window.paint_quad(fill(area, theme.side));
+                };
+                // Many drawings are black on nothing.
+                if theme == Colors::Dark.theme() {
+                    window.paint_quad(fill(area, Colors::Light.theme().page));
+                }
+                let corners = px(0.0).into();
+                window
+                    .paint_image(area, area, corners, picture.clone(), 0, false)
+                    .ok();
+            }
+        }
+    }
+
+    fn pages(&self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let pages = self.pages_in_view();
+        let start = self.pages.start_of(pages.start);
+        let end = match pages.end < self.pages.pages.len() {
+            true => self.pages.start_of(pages.end),
+            false => (usize::MAX, 0),
+        };
+        let chapter = self.chapter(start).unwrap_or(&self.title).to_owned();
+        let is_on_link = self
+            .spot_at(window.mouse_position(), window)
+            .is_some_and(|(spot, is_on)| is_on && self.pages.link_at(spot).is_some());
+        let reader = cx.entity();
+        let drawn = canvas(
+            |_, _, _| (),
+            move |bounds, (), window, cx| {
+                reader.update(cx, |reader, cx| reader.draw(bounds, window, cx));
+            },
+        );
+        div()
+            .id("pages")
+            .key_context("Pages")
+            .role(Role::Document)
+            .aria_label(chapter)
+            .aria_value(self.pages.text(&(start..end)))
+            .track_focus(&self.focus)
+            .absolute()
+            .size_full()
+            .when(is_on_link, |pages| pages.cursor(CursorStyle::PointingHand))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
+            .on_mouse_move(cx.listener(Self::mouse_moved))
+            .on_scroll(cx.listener(Self::wheel))
+            .child(drawn.size_full())
+    }
+
+    fn controls(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let theme = self.theme();
+        let is_shown = self.are_controls_shown
+            || self.panel.is_some()
+            || self.is_look_open
+            || !self.focus.is_focused(window);
+        let is_marked = self.bookmark().is_some();
+        let bookmark = match is_marked {
+            true => icon!("bookmark-filled"),
+            false => icon!("bookmark"),
+        };
+        let is_open = |panel| self.panel == Some(panel);
+        let panels = [
+            (
+                Panel::Contents,
+                TEXTS.contents,
+                icon!("table-of-contents"),
+                "t",
+            ),
+            (Panel::Marks, TEXTS.marks, icon!("highlighter"), "m"),
+            (Panel::Search, TEXTS.search, icon!("search"), "f"),
+        ];
+        let panels = panels.map(|(panel, label, picture, key)| {
+            theme
+                .icon_button(label, label, picture, is_open(panel))
+                .aria_expanded(is_open(panel))
+                .aria_keyshortcuts(format!("Control+{key}"))
+                .on_click(cx.listener(move |reader, _, window, cx| {
+                    reader.open_panel(Some(panel), window, cx);
+                }))
+        });
+        let look = theme
+            .icon_button(
+                "look",
+                TEXTS.look,
+                icon!("a-large-small"),
+                self.is_look_open,
+            )
+            .aria_expanded(self.is_look_open)
+            .on_click(cx.listener(|reader, _, window, cx| {
+                reader.is_look_open ^= true;
+                window.focus(&reader.focus, cx);
+                cx.notify();
+            }));
+        let label = if is_marked {
+            TEXTS.remove_bookmark
+        } else {
+            TEXTS.add_bookmark
+        };
+        let bookmark = theme
+            .icon_button("bookmark", label, bookmark, is_marked)
+            .aria_keyshortcuts("Control+d")
+            .on_click(cx.listener(|reader, _, window, cx| {
+                reader.toggle_bookmark(&Bookmark, window, cx);
+            }));
+        let close = theme
+            .icon_button("close book", TEXTS.close_book, icon!("arrow-left"), false)
+            .aria_keyshortcuts("Escape")
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(ReaderEvent::Closed)));
+        let hidden = |it: Div| it.when(!is_shown, |it| it.opacity(0.0));
+        // A click on a button must not turn the page below it.
+        let buttons =
+            || div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        div()
+            .absolute()
+            .top_0()
+            .right_0()
+            .left(self.panel_width())
+            .h(px(HEAD))
+            .px_3()
+            .flex()
+            .items_center()
+            .child(div().flex().flex_1().child(hidden(buttons()).child(close)))
+            .child(hidden(
+                div()
+                    .min_w_0()
+                    .font_family(SERIF)
+                    .text_color(theme.muted)
+                    .truncate()
+                    .child(self.title.clone()),
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .justify_end()
+                    .gap_1()
+                    .child(
+                        hidden(buttons())
+                            .flex()
+                            .gap_1()
+                            .children(panels)
+                            .child(look),
+                    )
+                    // Stays in view where there is a bookmark.
+                    .child(
+                        buttons()
+                            .when(!is_shown && !is_marked, |it| it.opacity(0.0))
+                            .child(bookmark),
+                    ),
+            )
+    }
+
+    fn foot(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = self.theme();
+        let text = &self.typesetter.book.text;
+        let part = &text.sections[self.pages.section.number].part;
+        let count = self.pages.pages.len();
+        let last = self.pages_in_view().end;
+        let read = last as f64 / count as f64 * (part.end - part.start) + part.start;
+        let chapter = self.chapter(self.pages.start_of(self.page));
+        let back = (!self.came_from.is_empty()).then(|| {
+            theme
+                .button("back", TEXTS.back, false)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .aria_keyshortcuts("Alt+Left")
+                .on_click(cx.listener(|reader, _, window, cx| {
+                    window.focus(&reader.focus, cx);
+                    reader.go_back(&GoBack, window, cx);
+                }))
+                .child(icon(icon!("undo-2"), theme.muted).size(px(16.0)))
+                .child(TEXTS.back)
+        });
+        let left = div().flex_1().min_w_0().truncate();
+        let right = div().flex_1().flex().justify_end();
+        div()
+            .absolute()
+            .bottom_0()
+            .right_0()
+            .left(self.panel_width())
+            .h(px(FOOT))
+            .px(px(MARGIN))
+            .flex()
+            .items_center()
+            .gap_3()
+            .text_xs()
+            .text_color(theme.muted)
+            .child(left.children(chapter.map(str::to_owned)))
+            .children(back)
+            .child(right.child(format!("{} %", (read * 100.0).round())))
+    }
+
+    fn panel(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let theme = self.theme();
+        let panel = self.panel?;
+        let (title, content) = match panel {
+            Panel::Contents => (TEXTS.contents, self.contents(cx)),
+            Panel::Marks => (TEXTS.marks, self.mark_list(cx)),
+            Panel::Search => (TEXTS.search, self.results(cx)),
+        };
+        let close = theme.icon_button("close panel", TEXTS.close, icon!("x"), false);
+        let close = close.on_click(cx.listener(|reader, _, window, cx| {
+            reader.open_panel(None, window, cx);
+        }));
+        let head = div()
+            .h(px(HEAD))
+            .flex_none()
+            .pl(px(10.0))
+            .flex()
+            .items_center()
+            .child(div().flex_1().font_family(SERIF).text_xl().child(title))
+            .child(close);
+        Some(
+            div()
+                .id("panel")
+                .role(Role::Complementary)
+                .aria_label(title)
+                .absolute()
+                .left_0()
+                .top_0()
+                .w(px(PANEL_WIDTH))
+                .h_full()
+                .px_3()
+                .flex()
+                .flex_col()
+                .occlude()
+                .bg(theme.side)
+                .child(head)
+                .children(
+                    (panel == Panel::Search)
+                        .then(|| div().pb_3().child(self.query.clone())),
+                )
+                .child(content),
+        )
+    }
+
+    fn contents(&self, cx: &mut Context<Self>) -> AnyElement {
+        let count = self.typesetter.book.text.contents.len();
+        let rows = cx.processor(|reader: &mut Self, rows: Range<usize>, _, cx| {
+            let theme = reader.theme();
+            let open = reader.chapter_number(reader.pages.start_of(reader.page));
+            let row = |number: usize| {
+                let chapter = &reader.typesetter.book.text.contents[number];
+                let target: Arc<str> = chapter.target.as_str().into();
+                let is_open = open == Some(number);
+                let name = div().min_w_0().truncate().child(chapter.title.clone());
+                theme
+                    .button(number, chapter.title.clone(), is_open)
+                    .w_full()
+                    .pl(px(8.0 + 16.0 * chapter.depth.min(6) as f32))
+                    .on_click(cx.listener(move |reader, _, window, cx| {
+                        window.focus(&reader.focus, cx);
+                        reader.follow(target.clone(), cx);
+                    }))
+                    .child(name)
+            };
+            rows.map(row).collect::<Vec<_>>()
+        });
+        uniform_list("contents", count, rows)
+            .flex_1()
+            .min_h_0()
+            .into_any_element()
+    }
+
+    fn mark_list(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme();
+        let marks = self.marks.iter().map(|mark| {
+            let sign = match mark.is_bookmark {
+                true => icon(icon!("bookmark"), theme.muted)
+                    .size(px(16.0))
+                    .into_any_element(),
+                false => {
+                    let color = rgb(MARK_COLORS[mark.color].1);
+                    let bar = div().w(px(3.0)).h_full().rounded_xs().bg(color);
+                    bar.into_any_element()
+                }
+            };
+            let place = mark.place;
+            let text = div()
+                .line_clamp(3)
+                .text_ellipsis()
+                .child(excerpt(&mark.text));
+            let note = (!mark.note.is_empty()).then(|| {
+                let note = div().pt_1().text_xs().text_color(theme.muted);
+                note.line_clamp(3).text_ellipsis().child(mark.note.clone())
+            });
+            let removed = mark.item.clone();
+            let remove = theme
+                .icon_button("remove", TEXTS.remove, icon!("trash"), false)
+                .px_1()
+                .h(px(28.0))
+                .on_click(cx.listener(move |reader, _, window, cx| {
+                    cx.stop_propagation();
+                    window.focus(&reader.focus, cx);
+                    reader.remove_mark(&removed, cx);
+                }));
+            theme
+                .button(SharedString::from(&mark.item), mark.text.clone(), false)
+                .h_auto()
+                .py_2()
+                .items_start()
+                .on_click(cx.listener(move |reader, _, window, cx| {
+                    window.focus(&reader.focus, cx);
+                    reader.jump(cx, move |_| Some(place));
+                }))
+                .child(div().w(px(16.0)).h(px(20.0)).flex_none().child(sign))
+                .child(div().flex_1().min_w_0().child(text).children(note))
+                .child(remove)
+        });
+        let marks: Vec<_> = marks.collect();
+        let empty = marks.is_empty().then(|| {
+            let empty = div().px(px(10.0)).text_color(theme.muted);
+            empty.child(TEXTS.no_marks)
+        });
+        div()
+            .id("marks")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .children(marks)
+            .children(empty)
+            .into_any_element()
+    }
+
+    fn results(&self, cx: &mut Context<Self>) -> AnyElement {
+        let rows = cx.processor(|reader: &mut Self, rows: Range<usize>, _, cx| {
+            let theme = reader.theme();
+            let row = |number: usize| {
+                let Found {
+                    place,
+                    end,
+                    before,
+                    text,
+                    after,
+                } = &reader.found[number];
+                let (place, end) = (*place, *end);
+                let shown = format!("{before}{text}{after}").replace(['\n', '\t'], " ");
+                let hit = before.len()..before.len() + text.len();
+                let style = gpui::HighlightStyle {
+                    color: Some(Hsla::from(theme.text)),
+                    font_weight: Some(gpui::FontWeight::SEMIBOLD),
+                    ..Default::default()
+                };
+                let line = gpui::StyledText::new(shown.clone());
+                let line = line.with_highlights([(hit, style)]);
+                theme
+                    .button(number, shown, false)
+                    .w_full()
+                    .h(px(56.0))
+                    .text_color(theme.muted)
+                    .on_click(cx.listener(move |reader, _, window, cx| {
+                        window.focus(&reader.focus, cx);
+                        reader.jump(cx, move |_| Some(place));
+                        let start = (place.block, place.byte);
+                        reader.hit = Some((place.section, start..(place.block, end)));
+                    }))
+                    .child(div().min_w_0().line_clamp(2).text_ellipsis().child(line))
+            };
+            rows.map(row).collect::<Vec<_>>()
+        });
+        uniform_list("results", self.found.len(), rows)
+            .flex_1()
+            .min_h_0()
+            .into_any_element()
+    }
+
+    /// What can be done with the selected text, above or below it.
+    fn selection_bar(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let theme = self.theme();
+        let selection = self.selection.as_ref().filter(|it| !it.is_dragged)?;
+        let areas = self.selected_areas(&selection.range(), window);
+        let first = areas.first()?;
+        let bottom = areas.iter().map(|area| area.bottom()).max()?;
+
+        let window_size = window.viewport_size();
+        let width = px(if selection.has_note { 320.0 } else { 252.0 });
+        let left = first.left().min(window_size.width - width - px(12.0));
+        let mark = self
+            .marks
+            .iter()
+            .find(|it| Some(&it.item) == selection.mark.as_ref());
+        let colors = MARK_COLORS.iter().zip(TEXTS.colors()).enumerate();
+        let colors = colors.map(|(number, ((name, color), label))| {
+            let is_chosen = mark.is_some_and(|mark| mark.color == number);
+            let dot = div().size(px(18.0)).rounded_full().bg(rgb(*color));
+            theme
+                .button(*name, label, is_chosen)
+                .on_click(cx.listener(move |reader, _, _, cx| {
+                    reader.highlight(number, cx);
+                }))
+                .child(dot)
+        });
+        let note = theme
+            .icon_button("note", TEXTS.note, icon!("pencil-line"), false)
+            .on_click(cx.listener(|reader, _, window, cx| reader.write_note(window, cx)));
+        let last = match mark {
+            Some(mark) => {
+                let item = mark.item.clone();
+                theme
+                    .icon_button("remove mark", TEXTS.remove, icon!("trash"), false)
+                    .on_click(cx.listener(move |reader, _, window, cx| {
+                        window.focus(&reader.focus, cx);
+                        reader.remove_mark(&item, cx);
+                    }))
+            }
+            None => theme
+                .icon_button("copy", TEXTS.copy, icon!("copy"), false)
+                .on_click(cx.listener(|reader, _, window, cx| {
+                    window.focus(&reader.focus, cx);
+                    reader.copy(&CopyText, window, cx);
+                })),
+        };
+        let buttons = div().flex().children(colors).child(div().flex_1());
+        let is_above = first.top() > px(HEAD + 48.0);
+        let bar = floating(theme)
+            .id("selection")
+            .role(Role::Toolbar)
+            .aria_label(TEXTS.marks)
+            .left(left.max(px(12.0)))
+            .w(width)
+            .child(buttons.child(note).child(last))
+            .children(selection.has_note.then(|| self.note.clone()));
+        Some(match is_above {
+            true => bar.bottom(window_size.height - first.top() + px(8.0)),
+            false => bar.top(bottom + px(8.0)),
+        })
+    }
+
+    /// Where the lines of a text are in the window.
+    fn selected_areas(
+        &self,
+        range: &Range<Spot>,
+        window: &Window,
+    ) -> Vec<Bounds<Pixels>> {
+        let mut areas = Vec::new();
+        for page in self.pages_in_view() {
+            let origin = point(self.page_left(page, window), px(HEAD));
+            for piece in &self.pages.pages[page] {
+                let part = part_of(range, piece.block, piece.range.clone());
+                let boxes = piece.boxes(&part).into_iter();
+                areas.extend(boxes.map(|area| {
+                    let top = point(area.start, piece.bounds.top());
+                    let size = size(area.end - area.start, piece.bounds.size.height);
+                    Bounds::new(top, size) + origin
+                }));
+            }
+        }
+        areas
+    }
+
+    fn look_menu(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        if !self.is_look_open {
+            return None;
+        }
+        let theme = self.theme();
+        let look = self.pages.style.look;
+        let choice =
+            |id: SharedString, label: SharedString, is_chosen: bool, look: Look| {
+                theme
+                    .button(id, label, is_chosen)
+                    .role(Role::RadioButton)
+                    .flex_1()
+                    .justify_center()
+                    .on_click(cx.listener(move |reader, _, window, cx| {
+                        reader.change_look(look, window, cx);
+                    }))
+            };
+        let row = |label: &'static str, id: &'static str| {
+            let row = div().id(id).role(Role::RadioGroup).aria_label(label);
+            row.flex().gap_1()
+        };
+
+        let sizes = [(TEXTS.smaller, 15.0, -1.0), (TEXTS.larger, 22.0, 1.0)];
+        let sizes = sizes.map(|(label, letter, step)| {
+            let size = look.size + step;
+            choice(label.into(), label.into(), false, Look { size, ..look })
+                .role(Role::Button)
+                .child(div().font_family(SERIF).text_size(px(letter)).child("A"))
+        });
+        let typefaces = TYPEFACES.iter().enumerate().map(|(typeface, name)| {
+            let is_chosen = look.typeface == typeface;
+            let sample = div().font_family(*name).text_size(px(15.0)).child(*name);
+            let look = Look { typeface, ..look };
+            choice((*name).into(), (*name).into(), is_chosen, look)
+                .flex_none()
+                .justify_start()
+                .child(sample)
+        });
+        let spacings = (0..SPACINGS.len()).map(|spacing| {
+            let is_chosen = look.spacing == spacing;
+            let label = format!("{} {}", TEXTS.spacing, spacing + 1);
+            let lines = [(); 3].map(|()| div().h(px(1.0)).w(px(18.0)).bg(theme.text));
+            let sample = div().flex().flex_col().gap(px(3.0 + 2.0 * spacing as f32));
+            let look = Look { spacing, ..look };
+            choice(label.clone().into(), label.into(), is_chosen, look)
+                .child(sample.children(lines))
+        });
+        let widths = (0..WIDTHS.len()).map(|width| {
+            let is_chosen = look.width == width;
+            let label = format!("{} {}", TEXTS.width, width + 1);
+            let page = div().h(px(18.0)).w(px(12.0 + 7.0 * width as f32));
+            let page = page.rounded_xs().border_1().border_color(theme.text);
+            let look = Look { width, ..look };
+            choice(label.clone().into(), label.into(), is_chosen, look).child(page)
+        });
+        let colors = [
+            (Colors::Light, TEXTS.light),
+            (Colors::Sepia, TEXTS.sepia),
+            (Colors::Dark, TEXTS.dark),
+        ];
+        let colors = colors.map(|(colors, label)| {
+            let is_chosen = theme == colors.theme();
+            let sample = div().size(px(22.0)).rounded_full().border_1();
+            let sample = sample.border_color(theme.muted).bg(colors.theme().page);
+            let look = Look {
+                colors: Some(colors),
+                ..look
+            };
+            choice(label.into(), label.into(), is_chosen, look).child(sample)
+        });
+        Some(
+            floating(theme)
+                .id("look menu")
+                .role(Role::Group)
+                .aria_label(TEXTS.look)
+                .top(px(HEAD - 8.0))
+                .right(px(12.0))
+                .w(px(248.0))
+                .p_2()
+                .gap_2()
+                .child(row(TEXTS.page_colors, "colors").children(colors))
+                .child(row(TEXTS.size, "sizes").children(sizes))
+                .child(
+                    row(TEXTS.typeface, "typefaces")
+                        .flex_col()
+                        .children(typefaces),
+                )
+                .child(row(TEXTS.spacing, "spacings").children(spacings))
+                .child(row(TEXTS.width, "widths").children(widths)),
+        )
+    }
+}
+
+/// Lies above the pages.
+fn floating(theme: Theme) -> Div {
+    div()
+        .absolute()
+        .occlude()
+        .p_1()
+        .flex()
+        .flex_col()
+        .rounded_lg()
+        .bg(theme.side)
+        .border_1()
+        .border_color(theme.hairline())
+        .shadow(shadow(8.0))
+}
+
+impl Render for Reader {
+    fn render(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = self.theme();
+        for field in [&self.query, &self.note] {
+            field.update(cx, |field, _| field.theme = Some(theme));
+        }
+        self.load_pictures(window, cx);
+        div()
+            .id("reader")
+            .key_context("Reader")
+            .size_full()
+            .relative()
+            .bg(theme.page)
+            .text_color(theme.text)
+            .on_action(cx.listener(Self::leave))
+            .on_action(cx.listener(Self::go_back))
+            .on_action(cx.listener(Self::toggle_bookmark))
+            .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(|reader, _: &Find, window, cx| {
+                reader.open_panel(Some(Panel::Search), window, cx);
+            }))
+            .on_action(cx.listener(|reader, _: &Contents, window, cx| {
+                reader.open_panel(Some(Panel::Contents), window, cx);
+            }))
+            .on_action(cx.listener(|reader, _: &Marks, window, cx| {
+                reader.open_panel(Some(Panel::Marks), window, cx);
+            }))
+            .on_action(cx.listener(|reader, _: &Larger, window, cx| {
+                reader.resize(1.0, window, cx);
+            }))
+            .on_action(cx.listener(|reader, _: &Smaller, window, cx| {
+                reader.resize(-1.0, window, cx);
+            }))
+            .on_key_down(cx.listener(Self::pressed))
+            .child(self.pages(window, cx))
+            .child(self.controls(window, cx))
+            .child(self.foot(cx))
+            .children(self.panel(cx))
+            .children(self.selection_bar(window, cx).map(deferred))
+            .children(self.look_menu(cx).map(deferred))
+    }
+}

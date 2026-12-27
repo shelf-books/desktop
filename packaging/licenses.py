@@ -35,5 +35,8 @@ for package in packages:
     for text in texts or [f"See {package['repository']}"]:
         packages_by_text[text].append(name)
 
+for file in sorted(Path("crates/shelf/assets").rglob("*.txt")):
+    packages_by_text[file.read_text("utf-8").strip()].append(f"{file.parent.name}/{file.stem}")
+
 for text, names in packages_by_text.items():
     print("=" * 80, *names, "", text, "", sep="\n")

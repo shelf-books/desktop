@@ -37,6 +37,11 @@ impl Folders {
         Folders { data, cache, books }
     }
 
+    /// How books look on this computer.
+    pub fn look(&self) -> PathBuf {
+        self.data.join("look.json")
+    }
+
     pub fn open(&self) -> Result<Library> {
         fs::create_dir_all(&self.data)?;
         let device = device_id(&self.data)?;

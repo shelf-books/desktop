@@ -19,7 +19,7 @@ These rules apply to all code, and a pull request that breaks one is not merged:
 
 | From outside | What could go wrong | Rule |
 |---|---|---|
-| Books, comics and covers | A crafted file runs code, fills the memory or reads other files | Parsers in memory-safe Rust with size limits, fuzzed on every change. Scripts in books never run |
+| Books, comics and covers | A crafted file runs code, fills the memory or reads other files | Parsers in memory-safe Rust with size limits, fuzzed on every change. Scripts in books never run, and nothing in a book loads from the internet |
 | Archives | Files are written outside their directory | Paths from an archive are never used as paths on the disk |
 | Sync | Someone reads or changes a library | Only paired devices, always encrypted, with established protocols and no cryptography of our own |
 | Internet | Reading habits leak | HTTPS only, and only for features the user asked for. No tracking |
