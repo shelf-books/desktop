@@ -6,7 +6,7 @@
 use crate::{
     covers::RATIO,
     details::{DETAILS_WIDTH, date_text},
-    library_view::{LibraryView, SIDEBAR_WIDTH},
+    library_view::{Add, LibraryView, SIDEBAR_WIDTH},
     texts::TEXTS,
     theme::{GAP, SERIF, Theme, icon, shadow},
 };
@@ -60,9 +60,7 @@ impl LibraryView {
     pub fn all_books(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let theme = Theme::of(window);
         if self.shown.is_empty() {
-            // With the focus, or else no shortcut would work.
-            let nothing = div().track_focus(&self.books).flex_1().px(px(GAP));
-            return nothing.text_color(theme.muted).child(TEXTS.nothing);
+            return self.no_books(theme, cx);
         }
 
         let is_table = self.layout == Layout::Table;
@@ -121,6 +119,21 @@ impl LibraryView {
             .child(list)
             .when(!is_table && is_scrolled, |it| it.child(fade))
             .child(load_covers)
+    }
+
+    fn no_books(&self, theme: Theme, cx: &Context<Self>) -> Div {
+        // With the focus, or else no shortcut would work.
+        let middle = div().track_focus(&self.books).flex_1();
+        if !self.shelf.books.is_empty() {
+            let nothing = middle.px(px(GAP)).text_color(theme.muted);
+            return nothing.child(TEXTS.nothing);
+        }
+
+        let add = theme.main_button("add books", TEXTS.add_books);
+        let add = add.on_click(cx.listener(|view, _, window, cx| {
+            view.ask_for_files(&Add, window, cx);
+        }));
+        middle.flex().items_center().justify_center().child(add)
     }
 
     /// Chooses how many covers are side by side and how wide they are.

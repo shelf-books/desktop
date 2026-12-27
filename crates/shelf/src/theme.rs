@@ -2,25 +2,15 @@
 // SPDX-License-Identifier: MIT
 
 use gpui::{
-    App, BoxShadow, Context, Div, ElementId, Image, ImageFormat, Rgba, Role,
-    SharedString, Stateful, Svg, Window, WindowAppearance, black, div, prelude::*, px,
-    rgb, svg,
+    App, BoxShadow, Context, Div, ElementId, Rgba, Role, SharedString, Stateful, Svg,
+    Window, WindowAppearance, black, div, prelude::*, px, rgb, svg,
 };
-use std::{
-    borrow::Cow,
-    sync::{Arc, LazyLock},
-};
+use std::borrow::Cow;
 
 pub const FONT: &str = "Figtree";
 /// For the titles of shelves and books.
 pub const SERIF: &str = "Fraunces 72pt";
 pub const GAP: f32 = 24.0;
-
-static CARDS: LazyLock<[Arc<Image>; 2]> = LazyLock::new(|| {
-    let light = include_bytes!("../assets/cards_light.webp").to_vec();
-    let dark = include_bytes!("../assets/cards_dark.webp").to_vec();
-    [light, dark].map(|bytes| Arc::new(Image::from_bytes(ImageFormat::WEBP, bytes)))
-});
 
 #[derive(Clone, Copy)]
 pub struct Theme {
@@ -31,7 +21,6 @@ pub struct Theme {
     pub muted: Rgba,
     pub accent: Rgba,
     pub on_accent: Rgba,
-    pub is_dark: bool,
 }
 
 impl Theme {
@@ -55,13 +44,7 @@ impl Theme {
             muted,
             accent,
             on_accent,
-            is_dark,
         }
-    }
-
-    /// The picture of the empty library.
-    pub fn cards(self) -> Arc<Image> {
-        CARDS[usize::from(self.is_dark)].clone()
     }
 
     pub fn hairline(self) -> Rgba {

@@ -15,9 +15,8 @@ use anyhow::{Result, anyhow};
 use futures::channel::oneshot;
 use gpui::{
     App, Context, Div, Entity, ExternalPaths, FocusHandle, KeyBinding, KeyDownEvent,
-    ObjectFit, PathPromptOptions, Role, ScrollStrategy, SharedString, Task,
-    UniformListScrollHandle, Window, actions, div, img, linear_color_stop,
-    linear_gradient, prelude::*, px, relative,
+    PathPromptOptions, Role, ScrollStrategy, SharedString, Task, UniformListScrollHandle,
+    Window, actions, div, prelude::*, px, relative,
 };
 use jiff::Timestamp;
 use library::{Change, Library, Order, Shelf, find_books};
@@ -461,7 +460,12 @@ impl LibraryView {
         });
     }
 
-    fn ask_for_files(&mut self, _: &Add, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn ask_for_files(
+        &mut self,
+        _: &Add,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let files = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -758,54 +762,10 @@ impl LibraryView {
             })))
     }
 
-    fn empty(&self, theme: Theme, cx: &Context<Self>) -> Div {
-        let picture = img(theme.cards()).size_full().object_fit(ObjectFit::Cover);
-        // The wall alone is too bright or dark for text.
-        let veil = linear_gradient(
-            180.0,
-            linear_color_stop(theme.page.alpha(0.85), 0.0),
-            linear_color_stop(theme.page.alpha(0.0), 0.65),
-        );
-        let add = theme.main_button("add", TEXTS.add_books);
-        let group = div()
-            .absolute()
-            .left(px(64.0))
-            .top(relative(0.2))
-            .flex()
-            .flex_col()
-            .items_start()
-            .gap_2()
-            .child(
-                div()
-                    .font_family(SERIF)
-                    .text_size(px(28.0))
-                    .line_height(px(36.0))
-                    .child(TEXTS.empty),
-            )
-            .child(TEXTS.drop_here)
-            .child(div().pt_4().child(add.on_click(
-                cx.listener(|view, _, window, cx| view.ask_for_files(&Add, window, cx)),
-            )));
-        div()
-            .track_focus(&self.books)
-            .size_full()
-            .relative()
-            .child(picture.absolute())
-            .child(div().absolute().size_full().bg(veil))
-            .child(group)
-    }
-
     fn content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let theme = Theme::of(window);
         if !self.is_loaded {
             return div();
-        }
-        if self.shelf.books.is_empty() {
-            // The search is not there, and shortcuts need something that has the focus.
-            if self.search.read(cx).focus.is_focused(window) {
-                window.focus(&self.books, cx);
-            }
-            return self.empty(theme, cx);
         }
 
         let books = self.all_books(window, cx);
@@ -1042,13 +1002,6 @@ mod tests {
         wait(&view, cx, |view| view.shelf.books.is_empty());
         cx.simulate_keystrokes(secondary!("z"));
         wait(&view, cx, |view| view.shelf.books.len() == 1);
-    }
-
-    #[gpui::test]
-    fn hears_shortcuts_without_books(cx: &mut TestAppContext) {
-        let (_folder, view, mut cx) = open([], cx);
-        cx.run_until_parked_with_frame();
-        assert!(view.update_in(&mut cx, |view, window, _| view.books.is_focused(window)));
     }
 
     #[gpui::test]
