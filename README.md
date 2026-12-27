@@ -25,7 +25,7 @@ One program in Rust for all systems, built to start and respond without noticeab
 |---|---|---|
 | Linux | Flatpak, AppImage, Snap, deb, rpm, Arch package, plain archive | By us and on GitHub |
 | Windows | Installer and portable program | By us and on GitHub |
-| macOS | Disk image | Only on GitHub, we have no Mac |
+| macOS | Disk image | No, we have no Mac |
 
 ## Contributing
 
