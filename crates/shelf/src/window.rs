@@ -61,7 +61,7 @@ impl Shelf {
         cx: &mut Context<Self>,
     ) -> Self {
         Self {
-            shown: (0..library.books.len()).collect(),
+            shown: (0..library.len()).collect(),
             library,
             view: View::Covers,
             scroll: UniformListScrollHandle::new(),
@@ -175,7 +175,7 @@ impl Shelf {
 
     fn cover_card(&self, place: usize) -> impl IntoElement + use<> {
         let number = self.shown[place];
-        let book = &self.library.books[number];
+        let book = self.library.book(number);
         let cover = self.covers.get(&number).cloned().flatten();
         div()
             .id(number)
@@ -203,7 +203,7 @@ impl Shelf {
 
     fn table_rows(&self, rows: Range<usize>) -> Vec<AnyElement> {
         rows.map(|place| {
-            let book = &self.library.books[self.shown[place]];
+            let book = self.library.book(self.shown[place]);
             let year = SharedString::from(book.year.to_string());
             let cell = |id: &'static str, text: SharedString| {
                 div()

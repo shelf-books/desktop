@@ -1,17 +1,12 @@
-[package]
-name = "shelf"
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
-description = "Book app for Windows, Linux and macOS"
 repository = "https://github.com/shelf-books/desktop"
 license = "MIT"
-publish = false
-
-[dependencies]
-gpui = "0.3"
-gpui_platform = { version = "0.3", features = ["font-kit", "wayland", "x11"] }
-image = { version = "0.25", default-features = false }
-memchr = "2.8"
 
 [profile.release]
 lto = "thin"

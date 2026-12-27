@@ -39,11 +39,11 @@ pub struct Book {
     pub year: usize,
 }
 
+/// Keeps only what the search needs. Books are made when they are shown.
 pub struct Library {
-    pub books: Vec<Book>,
     /// Title and author of all books in lower case, a line each.
     text: String,
-    line_ends: Vec<usize>,
+    line_ends: Vec<u32>,
 }
 
 impl Book {
@@ -62,19 +62,24 @@ impl Book {
 
 impl Library {
     pub fn invented() -> Self {
-        let books: Vec<_> = (0..COUNT).map(Book::invented).collect();
         let mut text = String::new();
         let mut line_ends = Vec::with_capacity(COUNT);
-        for book in &books {
+        for number in 0..COUNT {
+            let book = Book::invented(number);
             let line = format!("{} {}\n", book.title, book.author);
             text.push_str(&line.to_lowercase());
-            line_ends.push(text.len());
+            line_ends.push(text.len() as u32);
         }
-        Self {
-            books,
-            text,
-            line_ends,
-        }
+        text.shrink_to_fit();
+        Self { text, line_ends }
+    }
+
+    pub fn len(&self) -> usize {
+        self.line_ends.len()
+    }
+
+    pub fn book(&self, number: usize) -> Book {
+        Book::invented(number)
     }
 
     pub fn search(&self, query: &str) -> Vec<usize> {
@@ -83,7 +88,7 @@ impl Library {
         // Long words are rare, so few lines need a second look.
         words.sort_by_key(|word| std::cmp::Reverse(word.len()));
         let Some((longest, others)) = words.split_first() else {
-            return (0..self.books.len()).collect();
+            return (0..self.len()).collect();
         };
 
         let finder = Finder::new(longest);
@@ -93,7 +98,7 @@ impl Library {
         let mut start = 0;
         let mut number = 0;
         while let Some(offset) = finder.find(&text[start..]) {
-            while self.line_ends[number] <= start + offset {
+            while self.line(number).end <= start + offset {
                 number += 1;
             }
             let line = self.line(number);
@@ -110,7 +115,7 @@ impl Library {
 
     fn line(&self, number: usize) -> Range<usize> {
         let start = number.checked_sub(1).map_or(0, |last| self.line_ends[last]);
-        start..self.line_ends[number]
+        start as usize..self.line_ends[number] as usize
     }
 }
 
@@ -140,8 +145,8 @@ mod tests {
 
         assert!(!found.is_empty());
         for number in found {
-            assert!(library.books[number].title.starts_with("Silent"));
-            assert_eq!(library.books[number].author, "Jonas Weber");
+            assert!(library.book(number).title.starts_with("Silent"));
+            assert_eq!(library.book(number).author, "Jonas Weber");
         }
     }
 
@@ -157,14 +162,14 @@ mod tests {
     }
 
     fn search_slowly(library: &Library) -> Vec<usize> {
-        let matches = |book: &Book| {
+        let matches = |book: Book| {
             let text = format!("{} {}", book.title, book.author).to_lowercase();
             ["ada", "garden", "silent", "1"]
                 .iter()
                 .all(|word| text.contains(word))
         };
         (0..COUNT)
-            .filter(|&number| matches(&library.books[number]))
+            .filter(|&number| matches(library.book(number)))
             .collect()
     }
 
