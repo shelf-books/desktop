@@ -94,6 +94,8 @@ pub struct Field {
     /// What an input method, such as for Japanese, has not finished yet.
     composed: Option<Range<usize>>,
     layout: TextLayout,
+    /// If it is not that of the window.
+    pub theme: Option<Theme>,
 }
 
 impl EventEmitter<FieldEvent> for Field {}
@@ -122,6 +124,7 @@ impl Field {
             cursor: 0,
             composed: None,
             layout: TextLayout::default(),
+            theme: None,
         }
     }
 
@@ -426,7 +429,7 @@ impl Render for Field {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let theme = Theme::of(window);
+        let theme = self.theme.unwrap_or_else(|| Theme::of(window));
         let selected = HighlightStyle {
             background_color: Some(theme.accent.alpha(0.3).into()),
             ..Default::default()
@@ -520,6 +523,8 @@ fn paint_cursor(
         && let Some(area) = field.read(cx).area(cursor..cursor)
     {
         let line = Bounds::new(area.origin, size(px(1.5), area.size.height));
-        window.paint_quad(fill(line, Theme::of(window).text));
+        let theme = field.read(cx).theme;
+        let theme = theme.unwrap_or_else(|| Theme::of(window));
+        window.paint_quad(fill(line, theme.text));
     }
 }

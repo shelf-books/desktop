@@ -11,9 +11,9 @@ use crate::{
     theme::{GAP, SERIF, Theme, icon, shadow},
 };
 use gpui::{
-    AnyElement, Context, Div, ObjectFit, RenderImage, Rgba, Role, SharedString, Window,
-    canvas, div, img, linear_color_stop, linear_gradient, prelude::*, px, relative, rgb,
-    uniform_list,
+    AnyElement, ClickEvent, Context, Div, ObjectFit, RenderImage, Rgba, Role,
+    SharedString, Window, canvas, div, img, linear_color_stop, linear_gradient,
+    prelude::*, px, relative, rgb, uniform_list,
 };
 use library::{Book, Order};
 use std::{
@@ -185,7 +185,8 @@ impl LibraryView {
         let is_chosen = self.is_chosen(place);
         let ring =
             is_chosen.then(|| self.ring(theme, window).rounded_lg().inset(px(-5.0)));
-        let author = div().text_xs().line_height(px(16.0)).truncate();
+        // Arabic letters reach lower than Latin ones.
+        let author = div().text_xs().line_height(px(20.0)).truncate();
         div()
             .id(place)
             .role(Role::ListBoxOption)
@@ -196,9 +197,12 @@ impl LibraryView {
             .when(is_chosen, |card| card.aria_active_descendant())
             .w(px(self.cover_width))
             .cursor_pointer()
-            .on_click(cx.listener(move |view, _, window, cx| {
+            .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
                 window.focus(&view.books, cx);
                 view.choose(place, window, cx);
+                if event.click_count() == 2 {
+                    view.read(window, cx);
+                }
             }))
             .child(
                 cover(theme, picture, &book.title, &book.author, self.cover_width)
@@ -282,9 +286,12 @@ impl LibraryView {
             .h(px(ROW_HEIGHT))
             .px(px(GAP - 8.0))
             .cursor_pointer()
-            .on_click(cx.listener(move |view, _, window, cx| {
+            .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
                 window.focus(&view.books, cx);
                 view.choose(place, window, cx);
+                if event.click_count() == 2 {
+                    view.read(window, cx);
+                }
             }))
             .child(
                 div()

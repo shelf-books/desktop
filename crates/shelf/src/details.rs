@@ -186,11 +186,30 @@ impl Details {
                     .child(title_line.line_height(px(26.0)).child(title.to_owned()))
                     .child(div().text_color(theme.muted).child(author.to_owned())),
             )
+            .children(self.read_button(theme, cx))
             .child(self.shelves(theme, cx))
             .child(self.stars(theme, cx))
             .child(div().children(self.dates(theme)).children(added))
             .children(self.texts(theme, cx))
             .child(self.lists(theme, cx))
+    }
+
+    /// None for a book without a file.
+    fn read_button(&self, theme: Theme, cx: &Context<LibraryView>) -> Option<Div> {
+        self.fields.get("file")?;
+        let part = self.fields.get("position").and_then(|it| it.get("part"));
+        let label = match part.and_then(Value::as_f64) {
+            Some(part) => {
+                let percent = (part * 100.0).round();
+                format!("{} · {percent} %", TEXTS.continue_reading)
+            }
+            None => TEXTS.start_reading.into(),
+        };
+        let button = theme.main_button("read", label);
+        let button = button.on_click(cx.listener(|view, _, window, cx| {
+            view.read(window, cx);
+        }));
+        Some(div().pt_5().flex().justify_center().child(button))
     }
 
     fn menu(&self, theme: Theme, cx: &mut Context<LibraryView>) -> Div {

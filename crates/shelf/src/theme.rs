@@ -3,8 +3,9 @@
 
 use gpui::{
     App, BoxShadow, Context, Div, ElementId, Rgba, Role, SharedString, Stateful, Svg,
-    Window, WindowAppearance, black, div, prelude::*, px, rgb, svg,
+    TextSystem, Window, WindowAppearance, black, div, prelude::*, px, rgb, svg,
 };
+use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 
 pub const FONT: &str = "Figtree";
@@ -12,7 +13,15 @@ pub const FONT: &str = "Figtree";
 pub const SERIF: &str = "Fraunces 72pt";
 pub const GAP: f32 = 24.0;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Colors {
+    Light,
+    /// Only for pages of books.
+    Sepia,
+    Dark,
+}
+
+#[derive(Clone, Copy, PartialEq)]
 pub struct Theme {
     pub page: Rgba,
     pub side: Rgba,
@@ -23,15 +32,16 @@ pub struct Theme {
     pub on_accent: Rgba,
 }
 
-impl Theme {
-    pub fn of(window: &Window) -> Theme {
-        use WindowAppearance::{Dark, VibrantDark};
-        let is_dark = matches!(window.appearance(), Dark | VibrantDark);
-        let [page, side, field, text, muted, accent, on_accent] = match is_dark {
-            false => [
+impl Colors {
+    pub fn theme(self) -> Theme {
+        let [page, side, field, text, muted, accent, on_accent] = match self {
+            Colors::Light => [
                 0xf8f4eb, 0xefe8da, 0xe7decd, 0x2b2420, 0x665a50, 0x1f3a2e, 0xfff8ee,
             ],
-            true => [
+            Colors::Sepia => [
+                0xf0e2c6, 0xe6d5b4, 0xdac69f, 0x43321f, 0x6b553a, 0x7a3b1d, 0xfff8ee,
+            ],
+            Colors::Dark => [
                 0x141011, 0x1c1718, 0x2a2324, 0xefe6dc, 0xb9adaa, 0xf0a85a, 0x24160a,
             ],
         }
@@ -44,6 +54,16 @@ impl Theme {
             muted,
             accent,
             on_accent,
+        }
+    }
+}
+
+impl Theme {
+    pub fn of(window: &Window) -> Theme {
+        use WindowAppearance::{Dark, VibrantDark};
+        match window.appearance() {
+            Dark | VibrantDark => Colors::Dark.theme(),
+            _ => Colors::Light.theme(),
         }
     }
 
@@ -100,16 +120,17 @@ impl Theme {
         let color = if is_chosen { self.text } else { self.muted };
         self.button(id, label.clone(), is_chosen)
             .child(icon(picture, color))
-            .tooltip(move |_, cx| cx.new(|_| Tooltip(label.clone())).into())
+            .tooltip(move |_, cx| cx.new(|_| Tooltip(label.clone(), self)).into())
     }
 
     /// The most important button, of which there is only one.
     pub fn main_button(
         self,
         id: impl Into<ElementId>,
-        label: &'static str,
+        label: impl Into<SharedString>,
     ) -> Stateful<Div> {
-        self.pressable(id, label)
+        let label = label.into();
+        self.pressable(id, label.clone())
             .px_4()
             .bg(self.accent)
             .text_color(self.on_accent)
@@ -119,11 +140,11 @@ impl Theme {
     }
 }
 
-struct Tooltip(SharedString);
+struct Tooltip(SharedString, Theme);
 
 impl Render for Tooltip {
-    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::of(window);
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.1;
         div()
             .px_2()
             .py_1()
@@ -158,5 +179,24 @@ pub fn load_fonts(cx: &App) {
     let fonts = [regular, semibold, serif].map(Cow::Borrowed).to_vec();
     cx.text_system()
         .add_fonts(fonts)
+        .expect("our own fonts are valid");
+}
+
+/// Those only books need, so the app starts without them.
+pub fn load_book_fonts(text_system: &TextSystem) {
+    let fonts = [
+        include_bytes!("../assets/Literata-Regular.ttf").as_slice(),
+        include_bytes!("../assets/Literata-Italic.ttf"),
+        include_bytes!("../assets/Literata-Bold.ttf"),
+        include_bytes!("../assets/Literata-BoldItalic.ttf"),
+        include_bytes!("../assets/Figtree-Italic.ttf"),
+        include_bytes!("../assets/Figtree-SemiBoldItalic.ttf"),
+        include_bytes!("../assets/AtkinsonHyperlegible-Regular.ttf"),
+        include_bytes!("../assets/AtkinsonHyperlegible-Italic.ttf"),
+        include_bytes!("../assets/AtkinsonHyperlegible-Bold.ttf"),
+        include_bytes!("../assets/AtkinsonHyperlegible-BoldItalic.ttf"),
+    ];
+    text_system
+        .add_fonts(fonts.map(Cow::Borrowed).to_vec())
         .expect("our own fonts are valid");
 }

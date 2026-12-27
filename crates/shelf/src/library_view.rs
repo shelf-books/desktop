@@ -8,8 +8,10 @@ use crate::{
     field::{Field, FieldEvent},
     folders::Folders,
     measure::Measurement,
+    pages::{Look, PageStyle, Typesetter},
+    reader::{Reader, ReaderEvent, Request},
     texts::TEXTS,
-    theme::{FONT, GAP, SERIF, Theme, icon, shadow},
+    theme::{Colors, FONT, GAP, SERIF, Theme, icon, load_book_fonts, shadow},
 };
 use anyhow::{Result, anyhow};
 use futures::channel::oneshot;
@@ -23,6 +25,7 @@ use library::{Change, Library, Order, Shelf, find_books};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
+    fs,
     ops::Range,
     path::PathBuf,
     sync::{Arc, mpsc},
@@ -51,6 +54,46 @@ pub fn bind_keys(cx: &mut App) {
 
 type Job = Box<dyn FnOnce(Result<&mut Library>) + Send>;
 
+/// The thread that has the library. It does one job after the other.
+#[derive(Clone)]
+pub struct Librarian(mpsc::Sender<Job>);
+
+impl Librarian {
+    pub fn new(folders: Folders) -> Self {
+        let (sender, jobs) = mpsc::channel::<Job>();
+        thread::spawn(move || {
+            let mut library = folders.open().map_err(|error| format!("{error:#}"));
+            for job in jobs {
+                job(library.as_mut().map_err(|error| anyhow!(error.clone())));
+            }
+        });
+        Self(sender)
+    }
+
+    /// The work is done, even if nobody waits for the answer.
+    pub fn ask<T: Send + 'static, W>(
+        &self,
+        work: W,
+    ) -> impl Future<Output = Result<T>> + use<T, W>
+    where
+        W: FnOnce(&mut Library) -> Result<T> + Send + 'static,
+    {
+        let (sender, answer) = oneshot::channel();
+        let job: Job = Box::new(move |library| {
+            sender.send(library.and_then(work)).ok();
+        });
+        self.0.send(job).ok();
+        async { answer.await.unwrap_or_else(|error| Err(error.into())) }
+    }
+
+    /// Waits until everything is on disk.
+    fn finish(&self) {
+        let (sender, done) = mpsc::channel::<()>();
+        self.0.send(Box::new(move |_| drop(sender))).ok();
+        done.recv_timeout(Duration::from_secs(10)).ok();
+    }
+}
+
 /// A shelf or list in the sidebar.
 #[derive(Clone)]
 struct Place {
@@ -73,8 +116,7 @@ pub struct LibraryView {
     pub scroll: UniformListScrollHandle,
     pub measurement: Option<Measurement>,
     folders: Folders,
-    /// The thread that has the library does one job after the other.
-    jobs: mpsc::Sender<Job>,
+    librarian: Librarian,
     covers: Option<Arc<Covers>>,
     is_loaded: bool,
     pub order: Order,
@@ -98,6 +140,9 @@ pub struct LibraryView {
     pub visible: Range<usize>,
     message: Option<Message>,
     hiding: Task<()>,
+    reader: Option<Entity<Reader>>,
+    opening: Task<()>,
+    has_book_fonts: bool,
 }
 
 impl LibraryView {
@@ -126,7 +171,7 @@ impl LibraryView {
             layout: Layout::Covers,
             scroll: UniformListScrollHandle::new(),
             measurement,
-            jobs: start(folders.clone()),
+            librarian: Librarian::new(folders.clone()),
             folders,
             covers: None,
             is_loaded: false,
@@ -148,6 +193,9 @@ impl LibraryView {
             visible: 0..0,
             message: None,
             hiding: Task::ready(()),
+            reader: None,
+            opening: Task::ready(()),
+            has_book_fonts: false,
         };
         view.reload(window, cx);
         view.open_covers(window, cx);
@@ -162,13 +210,9 @@ impl LibraryView {
         work: impl FnOnce(&mut Library) -> Result<T> + Send + 'static,
         then: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        let (sender, answer) = oneshot::channel();
-        let job: Job = Box::new(move |library| {
-            sender.send(library.and_then(work)).ok();
-        });
-        self.jobs.send(job).ok();
+        let answer = self.librarian.ask(work);
         cx.spawn_in(window, async move |view, cx| {
-            let answer = answer.await.unwrap_or_else(|error| Err(error.into()));
+            let answer = answer.await;
             view.update_in(cx, |view, window, cx| match answer {
                 Ok(answer) => then(view, answer, window, cx),
                 Err(error) => view.fail(&error, cx),
@@ -179,17 +223,101 @@ impl LibraryView {
     }
 
     fn fail(&mut self, error: &anyhow::Error, cx: &mut Context<Self>) {
-        let text = format!("{}: {error:#}", TEXTS.failed);
+        self.show_problem(format!("{}: {error:#}", TEXTS.failed), cx);
+    }
+
+    fn show_problem(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.message = Some(Message::Failed(text.into()));
         cx.notify();
     }
 
-    /// Waits until everything is on disk.
     fn finish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.save_details(window, cx);
-        let (sender, done) = mpsc::channel::<()>();
-        self.jobs.send(Box::new(move |_| drop(sender))).ok();
-        done.recv_timeout(Duration::from_secs(10)).ok();
+        self.reader
+            .iter()
+            .for_each(|reader| reader.update(cx, Reader::finish));
+        self.librarian.finish();
+    }
+
+    /// Opens the chosen book. This view stays until its first pages are ready.
+    pub fn read(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = self.chosen.clone() else {
+            return;
+        };
+        self.save_details(window, cx);
+        self.message = None;
+        let work = move |library: &mut Library| Request::new(library, item);
+        self.ask(window, cx, work, Self::open);
+    }
+
+    fn open(
+        &mut self,
+        request: Option<Request>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(request) = request else {
+            return self.show_problem(TEXTS.file_missing, cx);
+        };
+        let needs_fonts = !std::mem::replace(&mut self.has_book_fonts, true);
+        let (text_system, svg) = (cx.text_system().clone(), cx.svg_renderer());
+        let (theme, area) = (Theme::of(window), window.viewport_size());
+        let look = self.folders.look();
+        let look_file = look.clone();
+        let work = async move {
+            if needs_fonts {
+                load_book_fonts(&text_system);
+            }
+            let look = fs::read(look).unwrap_or_default();
+            let look = serde_json::from_slice::<Look>(&look).unwrap_or_default();
+            let look = look.valid();
+            let theme = look.colors.map_or(theme, Colors::theme);
+            let opened = request.open(|book| Typesetter {
+                book: Arc::new(book),
+                text_system,
+                svg,
+                style: PageStyle::new(area, look, theme),
+            });
+            opened.map(|opened| (request, opened))
+        };
+        let work = cx.background_spawn(work);
+        self.opening = cx.spawn_in(window, async move |view, cx| {
+            let opened = work.await;
+            view.update_in(cx, |view, window, cx| match opened {
+                Ok((request, opened)) => {
+                    let librarian = view.librarian.clone();
+                    let reader = cx.new(|cx| {
+                        Reader::new(request, opened, librarian, look_file, window, cx)
+                    });
+                    cx.subscribe_in(&reader, window, Self::reader_event)
+                        .detach();
+                    view.reader = Some(reader);
+                    cx.notify();
+                }
+                Err(_) => view.show_problem(TEXTS.not_opened, cx),
+            })
+            .ok();
+        });
+    }
+
+    fn reader_event(
+        &mut self,
+        reader: &Entity<Reader>,
+        event: &ReaderEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            ReaderEvent::Closed => {
+                reader.update(cx, Reader::finish);
+                self.reader = None;
+                window.focus(&self.books, cx);
+                self.load_details(window, cx);
+                cx.notify();
+            }
+            ReaderEvent::Removed => self.show_removed(cx),
+            ReaderEvent::Failed(error) => self.fail(error, cx),
+        }
     }
 
     fn open_covers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -431,7 +559,11 @@ impl LibraryView {
             Some(next) => self.choose(next, window, cx),
             None => self.close_details(window, cx),
         }
+        self.show_removed(cx);
+    }
 
+    fn show_removed(&mut self, cx: &mut Context<Self>) {
+        cx.notify();
         self.message = Some(Message::Removed);
         self.hiding = cx.spawn(async move |view, cx| {
             cx.background_executor().timer(REMOVED_IS_SHOWN).await;
@@ -457,6 +589,9 @@ impl LibraryView {
     ) {
         self.ask(window, cx, work, |view, (), window, cx| {
             view.reload(window, cx);
+            if let Some(reader) = &view.reader {
+                reader.update(cx, Reader::load_marks);
+            }
         });
     }
 
@@ -577,6 +712,10 @@ impl LibraryView {
         }
         if !self.books.is_focused(window) || self.shown.is_empty() {
             return;
+        }
+
+        if key == "enter" {
+            return self.read(window, cx);
         }
 
         let columns = match self.layout {
@@ -767,6 +906,9 @@ impl LibraryView {
         if !self.is_loaded {
             return div();
         }
+        if let Some(reader) = &self.reader {
+            return div().size_full().child(reader.clone());
+        }
 
         let books = self.all_books(window, cx);
         let details = self.details.as_ref();
@@ -837,7 +979,8 @@ impl Render for LibraryView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         self.start_measuring(window, cx);
-        let theme = Theme::of(window);
+        let reader = self.reader.as_ref();
+        let theme = reader.map_or(Theme::of(window), |it| it.read(cx).theme());
         div()
             .size_full()
             .relative()
@@ -880,18 +1023,6 @@ fn places(shelf: &Shelf, lists: BTreeMap<String, String>) -> Vec<Place> {
     let places = all.into_iter().chain(shelves).chain(lists).map(place);
     let is_shown = |it: &Place| it.count > 0 || !it.field.starts_with("list:");
     places.filter(is_shown).collect()
-}
-
-/// Starts the thread that has the library.
-fn start(folders: Folders) -> mpsc::Sender<Job> {
-    let (sender, jobs) = mpsc::channel::<Job>();
-    thread::spawn(move || {
-        let mut library = folders.open().map_err(|error| format!("{error:#}"));
-        for job in jobs {
-            job(library.as_mut().map_err(|error| anyhow!(error.clone())));
-        }
-    });
-    sender
 }
 
 #[cfg(test)]
@@ -1046,5 +1177,62 @@ mod tests {
         wait(&view, cx, |view| {
             view.loading == 0 && view.pictures.len() == 3 * view.visible.len()
         });
+    }
+
+    /// Adds a book with a file, chooses it and lets `spoil` change the file.
+    fn open_story(
+        spoil: impl Fn(PathBuf),
+        cx: &mut TestAppContext,
+    ) -> (TempDir, Entity<LibraryView>, VisualTestContext, String) {
+        cx.update(crate::reader::bind_keys);
+        let (folder, view, mut cx) = open([], cx);
+        let file = folder.path().join("story.txt");
+        fs::write(
+            &file,
+            "One morning he woke from troubled dreams. ".repeat(900),
+        )
+        .unwrap();
+        let mut library = Folders::inside(folder.path()).open().unwrap();
+        let added = library.add(&[file], &|_, _, _| None).unwrap().remove(0);
+        let item = added.unwrap();
+        spoil(library.file(&item).unwrap().unwrap());
+
+        view.update_in(&mut cx, |view, window, cx| view.reload(window, cx));
+        wait(&view, &mut cx, |view| view.shown.len() == 1);
+        cx.simulate_keystrokes("down");
+        wait(&view, &mut cx, |view| view.details.is_some());
+        cx.simulate_keystrokes("enter");
+        (folder, view, cx, item)
+    }
+
+    #[gpui::test]
+    fn saves_the_position_when_the_window_closes(cx: &mut TestAppContext) {
+        let (_folder, view, mut cx, item) = open_story(|_| (), cx);
+        let cx = &mut cx;
+        wait(&view, cx, |view| view.reader.is_some());
+        cx.simulate_keystrokes("right space");
+        assert!(cx.simulate_close());
+
+        assert!(saved(&view, cx, &item)["position"]["part"].as_f64() > Some(0.0));
+        let folders = view.read_with(cx, |view, _| view.folders.clone());
+        let days = folders.open().unwrap().days().unwrap();
+        assert!(days.values().sum::<i64>() >= 2);
+    }
+
+    #[gpui::test]
+    fn stays_usable_if_a_book_cannot_be_opened(cx: &mut TestAppContext) {
+        let empty = |file| fs::write(file, "").unwrap();
+        let remove = |file| fs::remove_file(file).unwrap();
+        for spoil in [empty as fn(PathBuf), remove] {
+            let (_folder, view, mut cx, _) = open_story(spoil, cx);
+            let cx = &mut cx;
+            wait(&view, cx, |view| {
+                matches!(view.message, Some(Message::Failed(_)))
+            });
+            assert!(view.read_with(cx, |view, _| view.reader.is_none()));
+            cx.simulate_keystrokes(secondary!("f"));
+            cx.simulate_input("nothing");
+            wait(&view, cx, |view| view.shown.is_empty());
+        }
     }
 }

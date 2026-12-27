@@ -2541,6 +2541,7 @@ dependencies = [
  "gpui_platform_macos",
  "gpui_platform_web",
  "gpui_platform_windows",
+ "gpui_renderer_wgpu",
 ]
 
 [[package]]
@@ -6613,6 +6614,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "dirs",
+ "formats",
  "futures",
  "gpui",
  "gpui_platform",
@@ -6621,9 +6623,13 @@ dependencies = [
  "jiff",
  "libc",
  "library",
+ "regex",
+ "serde",
  "serde_json",
  "sys-locale",
  "tempfile",
+ "unicode-bidi",
+ "unicode-linebreak",
  "unicode-segmentation",
  "winresource",
 ]
