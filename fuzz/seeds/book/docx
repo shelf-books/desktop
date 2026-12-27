@@ -1,0 +1,15 @@
+d<w:document><w:body><w:p><w:pPr><w:pStyle w:val="B"/><w:jc w:val="center"/></w:pPr>
+<w:r><w:rPr><w:b/></w:rPr><w:t>Title</w:t></w:r></w:p><w:p><w:pPr><w:numPr>
+<w:ilvl w:val="1"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>one</w:t>
+<w:footnoteReference w:id="2"/><w:br w:type="page"/><w:tab/></w:r><w:del><w:r><w:t>x</w:t>
+</w:r></w:del><w:hyperlink r:id="r2"><w:r><w:t>c</w:t></w:r></w:hyperlink></w:p><w:tbl>
+<w:tr><w:tc><w:p><a:blip r:embed="r1"/></w:p></w:tc></w:tr></w:tbl></w:body></w:document>~
+<w:styles><w:style w:styleId="A"><w:name w:val="heading 1"/></w:style>
+<w:style w:styleId="B"><w:basedOn w:val="A"/><w:rPr><w:i/></w:rPr></w:style></w:styles>~
+<w:numbering><w:abstractNum w:abstractNumId="7"><w:lvl w:ilvl="1"><w:start w:val="3"/>
+<w:numFmt w:val="decimal"/></w:lvl></w:abstractNum><w:num w:numId="1">
+<w:abstractNumId w:val="7"/></w:num></w:numbering>~
+<Relationships><Relationship Id="r1" Target="media/a.png"/>
+<Relationship Id="r2" Target="https://shlf.bid/"/></Relationships>~
+<w:footnotes><w:footnote w:id="2"><w:p><w:r><w:footnoteRef/><w:t>Below</w:t></w:r></w:p>
+</w:footnote></w:footnotes>

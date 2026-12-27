@@ -1,0 +1,7 @@
+f<FictionBook><description><title-info><author><first-name>Ada</first-name></author>
+<book-title>Salt</book-title><coverpage><image l:href="#c"/></coverpage></title-info>
+<publish-info><isbn>9783161484100</isbn></publish-info></description><body><section>
+<title><p>One</p><p>Storm</p></title><epigraph><p>Said</p></epigraph><p>A <emphasis>b
+</emphasis><a l:href="#n">1</a></p><image l:href="#c"/><poem><stanza><v>x</v></stanza>
+</poem></section></body><body><section id="n"><p>Note</p></section></body>
+<binary id="c">cG5n</binary></FictionBook>

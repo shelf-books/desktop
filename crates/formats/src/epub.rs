@@ -1,61 +1,21 @@
 // Copyright the Shelf contributors
 // SPDX-License-Identifier: MIT
 
-use crate::markup::{self, Element, Node, resolve, target};
+use crate::archive::Archive;
+use crate::markup::{Document, Element, resolve, target};
 use crate::section::{self, Builder, Kind, Section};
-use crate::{Book, Chapter, MAX_FILE, Source, Text, decode, with_parts};
+use crate::{Book, Chapter, Content, Protected, Source, Text, with_parts};
 use anyhow::{Context, Result, ensure};
-use encoding_rs::{Encoding, UTF_8};
 use std::collections::{HashMap, HashSet};
-use std::io::{Cursor, Read};
-use std::ops::Range;
-use std::sync::Arc;
-use zip::ZipArchive;
 
-const MAX_BOOK: u64 = 512 * 1024 * 1024;
 const PICTURES: [&str; 7] = ["avif", "gif", "jpeg", "jpg", "png", "svg", "webp"];
-
-pub(crate) struct Archive(ZipArchive<Cursor<Arc<[u8]>>>);
+/// Hides fonts, but the text of such a book is open.
+const FONT_OBFUSCATION: [&str; 2] = [
+    "http://www.idpf.org/2008/embedding",
+    "http://ns.adobe.com/pdf/enc#RC",
+];
 
 impl Archive {
-    fn open(bytes: Vec<u8>) -> Result<Self> {
-        let mut zip = ZipArchive::new(Cursor::new(bytes.into()))?;
-        let mut size = 0u64;
-        for index in 0..zip.len() {
-            size = size.saturating_add(zip.by_index_raw(index)?.size());
-        }
-        ensure!(size <= MAX_BOOK, "The book is too large");
-        Ok(Self(zip))
-    }
-
-    /// The size the archive claims. `bytes` never reads more than that.
-    fn size(&self, path: &str) -> Option<u64> {
-        self.0.clone().by_name(path).ok().map(|file| file.size())
-    }
-
-    pub fn bytes(&self, path: &str) -> Result<Vec<u8>> {
-        let mut zip = self.0.clone();
-        let file = zip
-            .by_name(path)
-            .with_context(|| format!("No file {path}"))?;
-        let size = file.size();
-        ensure!(size <= MAX_FILE, "{path} is too large");
-
-        let mut bytes = Vec::new();
-        file.take(size).read_to_end(&mut bytes)?;
-        Ok(bytes)
-    }
-
-    fn text(&self, path: &str) -> Result<String> {
-        Ok(decode(&self.bytes(path)?, |bytes| {
-            declared_encoding(bytes).unwrap_or(UTF_8)
-        }))
-    }
-
-    fn document(&self, path: &str) -> Result<Document> {
-        Document::read(&self.text(path)?)
-    }
-
     pub fn section(&self, path: &str, number: usize) -> Result<Section> {
         if is_picture(path) {
             let mut builder = Builder::default();
@@ -69,8 +29,19 @@ impl Archive {
         let container = self.document("META-INF/container.xml").ok();
         let named = container
             .and_then(|it| Some(it.all("rootfile").next()?.get("full-path")?.into()));
-        let mut names = self.0.file_names().flatten();
-        named.or_else(|| names.find(|name| name.ends_with(".opf")).map(Into::into))
+        named.or_else(|| {
+            self.names()
+                .find(|name| name.ends_with(".opf"))
+                .map(Into::into)
+        })
+    }
+
+    fn is_protected(&self) -> bool {
+        self.document("META-INF/encryption.xml").is_ok_and(|it| {
+            it.all("encryptionmethod")
+                .filter_map(|method| method.get("algorithm"))
+                .any(|algorithm| !FONT_OBFUSCATION.contains(&algorithm))
+        })
     }
 
     fn cover(&self, package: &Document, path: &str) -> Option<Vec<u8>> {
@@ -117,8 +88,8 @@ impl Archive {
     }
 }
 
-pub fn open(bytes: Vec<u8>) -> Result<Book> {
-    let archive = Archive::open(bytes)?;
+pub fn open(archive: Archive) -> Result<Book> {
+    ensure!(!archive.is_protected(), Protected);
     let path = archive
         .package_path()
         .context("The book has no package file")?;
@@ -146,26 +117,12 @@ pub fn open(bytes: Vec<u8>) -> Result<Book> {
         isbn: package.isbn().unwrap_or_default(),
         cover: archive.cover(&package, &path),
         right_to_left: spine.any(|it| it.has("page-progression-direction", "rtl")),
-        text: Text {
+        content: Content::Text(Text {
             sections: with_parts(files),
             contents: archive.contents(&package, &path),
             source: Source::Archive(archive),
-        },
+        }),
     })
-}
-
-fn declared_encoding(bytes: &[u8]) -> Option<&'static Encoding> {
-    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(1024)]);
-    let (_, after) = head
-        .split_once("encoding=")
-        .or(head.split_once("charset="))?;
-    let label = after.trim_start_matches(['"', '\'']);
-    Encoding::for_label(
-        label
-            .split(['"', '\'', ' ', ';', '>', '?'])
-            .next()?
-            .as_bytes(),
-    )
 }
 
 fn is_picture(path: &str) -> bool {
@@ -173,60 +130,7 @@ fn is_picture(path: &str) -> bool {
     PICTURES.contains(&extension.as_str())
 }
 
-struct Item {
-    element: Element,
-    depth: usize,
-    text: Range<usize>,
-}
-
-/// A small XML file: all elements in their order, and the text of all.
-#[derive(Default)]
-struct Document {
-    items: Vec<Item>,
-    text: String,
-}
-
 impl Document {
-    fn read(source: &str) -> Result<Self> {
-        let mut document = Self::default();
-        let mut open = Vec::new();
-        markup::read(source, |node| match node {
-            Node::Open(element) => {
-                let start = document.text.len();
-                open.push(document.items.len());
-                document.items.push(Item {
-                    element,
-                    depth: open.len(),
-                    text: start..start,
-                });
-            }
-            Node::Text(text) => document.text.push_str(text),
-            Node::Close => {
-                let item = open.pop().and_then(|index| document.items.get_mut(index));
-                item.into_iter()
-                    .for_each(|item| item.text.end = document.text.len());
-            }
-        })?;
-        Ok(document)
-    }
-
-    fn all(&self, name: &str) -> impl Iterator<Item = &Element> {
-        self.items
-            .iter()
-            .map(|item| &item.element)
-            .filter(move |it| it.name == name)
-    }
-
-    fn text(&self, item: &Item) -> String {
-        let words: Vec<_> = self.text[item.text.clone()].split_whitespace().collect();
-        words.join(" ")
-    }
-
-    fn text_of(&self, name: &str) -> String {
-        let item = self.items.iter().find(|item| item.element.name == name);
-        item.map(|item| self.text(item)).unwrap_or_default()
-    }
-
     fn isbn(&self) -> Option<String> {
         let mut items = self
             .items
@@ -249,14 +153,6 @@ impl Document {
             };
             (is_number && is_isbn).then(|| number.into())
         })
-    }
-
-    /// The elements inside of the one at `index`.
-    fn inside(&self, index: usize) -> &[Item] {
-        let items = &self.items[index + 1..];
-        let depth = self.items[index].depth;
-        let end = items.iter().position(|item| item.depth <= depth);
-        &items[..end.unwrap_or(items.len())]
     }
 
     fn nav_targets(&self, path: &str) -> Vec<Chapter> {

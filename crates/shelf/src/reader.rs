@@ -11,8 +11,8 @@ use crate::{
     field::{Field, FieldEvent},
     library_view::{Find, Leave, Librarian},
     pages::{
-        Content, Look, PageStyle, Pages, Piece, SPACINGS, Spot, TYPEFACES, Typesetter,
-        WIDTHS,
+        Content, Look, PageStyle, Pages, Piece, SPACINGS, Spot, TYPEFACES, TextBook,
+        Typesetter, WIDTHS,
     },
     texts::TEXTS,
     theme::{Colors, SERIF, Theme, icon, shadow},
@@ -209,11 +209,11 @@ impl Request {
     /// Reads the book and lays out its first pages. Takes too long for the window.
     pub fn open(
         &self,
-        typesetter: impl FnOnce(formats::Book) -> Typesetter,
+        typesetter: impl FnOnce(TextBook) -> Typesetter,
     ) -> Result<Opened> {
         let name = self.file.file_name().unwrap_or_default().to_string_lossy();
         let book = formats::open(fs::read(&self.file)?, &name)?;
-        let typesetter = typesetter(book);
+        let typesetter = typesetter(TextBook::new(book)?);
         let text = &typesetter.book.text;
         let place = self.position.as_ref().map(|it| find(text, it));
         let mut place = place.unwrap_or_default();
@@ -224,17 +224,25 @@ impl Request {
         if pages.section.number != place.section {
             place = pages.place(0);
         }
-        let section_of = |chapter: &formats::Chapter| {
-            let path = chapter.target.split('#').next().unwrap_or_default();
-            text.sections.iter().position(|it| it.path == path)
-        };
         Ok(Opened {
-            chapters: text.contents.iter().map(section_of).collect(),
+            chapters: sections_of_chapters(text),
             typesetter,
             pages,
             place,
         })
     }
+}
+
+fn sections_of_chapters(text: &Text) -> Vec<Option<usize>> {
+    let section_of = |chapter: &formats::Chapter| {
+        let path = chapter.target.split('#').next().unwrap_or_default();
+        // All sections of a book that is one file have the same path.
+        if path.is_empty() {
+            return Some(text.follow(&chapter.target)?.section);
+        }
+        text.sections.iter().position(|it| it.path == path)
+    };
+    text.contents.iter().map(section_of).collect()
 }
 
 /// Where a position is. Android often knows only the share of the book before it.
@@ -466,7 +474,7 @@ fn starts_in(
     starts.collect()
 }
 
-fn is_right_to_left(book: &formats::Book) -> bool {
+fn is_right_to_left(book: &TextBook) -> bool {
     let language = book.language.get(..2).unwrap_or_default().to_lowercase();
     match language.as_str() {
         "ar" | "fa" | "he" | "ur" | "yi" => true,
@@ -1550,6 +1558,20 @@ mod tests {
     fn first_text(reader: &Reader) -> String {
         let start = reader.pages.start_of(reader.page);
         reader.pages.text(&(start..(start.0 + 1, 0)))
+    }
+
+    #[test]
+    fn knows_the_sections_of_chapters_in_one_file() {
+        let story = "<p>Once upon a time.</p>".repeat(4000);
+        let chapters = ["One", "Two", "Three"].map(|it| format!("<h1>{it}</h1>{story}"));
+        let book = formats::open(chapters.concat().into(), "story.html").unwrap();
+        let text = TextBook::new(book).unwrap().text;
+        let sections = sections_of_chapters(&text);
+        assert_eq!(sections.len(), 3);
+        for (section, title) in sections.iter().zip(["One", "Two", "Three"]) {
+            let blocks = text.section(section.unwrap()).unwrap().blocks;
+            assert!(blocks.iter().any(|block| block.text == title));
+        }
     }
 
     #[gpui::test]
