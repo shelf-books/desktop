@@ -1,0 +1,2 @@
+bin/shelf-books usr/bin
+share/* usr/share

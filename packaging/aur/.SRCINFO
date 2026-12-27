@@ -1,0 +1,24 @@
+pkgbase = shelf-books-bin
+	pkgdesc = Keep a library of your books
+	pkgver = @VERSION@
+	pkgrel = 1
+	url = https://github.com/shelf-books/desktop
+	arch = x86_64
+	arch = aarch64
+	license = MIT
+	depends = gcc-libs
+	depends = glibc
+	depends = libglvnd
+	depends = libxkbcommon-x11
+	depends = vulkan-icd-loader
+	depends = wayland
+	provides = shelf-books
+	conflicts = shelf-books
+	options = !strip
+	options = !debug
+	source_x86_64 = https://github.com/shelf-books/desktop/releases/download/v@VERSION@/shelf-books-@VERSION@-linux-x64.tar.gz
+	sha256sums_x86_64 = @SHA256_X64@
+	source_aarch64 = https://github.com/shelf-books/desktop/releases/download/v@VERSION@/shelf-books-@VERSION@-linux-arm64.tar.gz
+	sha256sums_aarch64 = @SHA256_ARM64@
+
+pkgname = shelf-books-bin
