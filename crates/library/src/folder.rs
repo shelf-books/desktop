@@ -486,7 +486,7 @@ impl Progress {
         if self.is_paged() {
             return Some(json!({ "page": self.page, "pages": self.pages }));
         }
-        let page = (self.pages > 0).then(|| self.page as f64 / self.pages as f64);
+        let page = (self.pages > 0).then_some(self.page as f64 / self.pages as f64);
         let part = self.read.or(page)?.clamp(0.0, 1.0);
         Some(json!({ "offset": 0, "quote": "", "part": part }))
     }
