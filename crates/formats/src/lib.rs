@@ -1,0 +1,328 @@
+// Copyright the Shelf contributors
+// SPDX-License-Identifier: MIT
+
+//! Opens books from memory. Nothing here touches the disk or the network.
+
+mod css;
+mod epub;
+mod markup;
+mod section;
+
+pub use section::{Align, Block, Kind, Section, Span, Style};
+
+use anyhow::{Context, Result, bail, ensure};
+use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
+use encoding_rs::Encoding;
+use section::Builder;
+use serde::{Deserialize, Serialize};
+use std::ops::Range;
+
+const MAX_FILE: u64 = 64 * 1024 * 1024;
+const SECTION_LENGTH: usize = 50_000;
+const LONGEST_WRAPPED_LINE: usize = 100;
+const QUOTE_LENGTH: usize = 32;
+
+pub struct Book {
+    pub title: String,
+    pub author: String,
+    pub language: String,
+    pub isbn: String,
+    pub cover: Option<Vec<u8>>,
+    /// Whether pages are turned from right to left.
+    pub right_to_left: bool,
+    pub text: Text,
+}
+
+pub struct Text {
+    /// Never empty.
+    pub sections: Vec<SectionInfo>,
+    pub contents: Vec<Chapter>,
+    source: Source,
+}
+
+pub struct SectionInfo {
+    /// Path in the archive, empty for books that are one file.
+    pub path: String,
+    /// The share of the whole book it covers, from 0 to 1.
+    pub part: Range<f64>,
+}
+
+/// An entry of the table of contents. `depth` starts at 0.
+#[derive(Debug, PartialEq)]
+pub struct Chapter {
+    pub title: String,
+    pub depth: usize,
+    /// For `Text::follow`.
+    pub target: String,
+}
+
+enum Source {
+    /// Each section is a file of its own.
+    Archive(epub::Archive),
+    /// All sections are parts of the same file.
+    Whole(Vec<Section>),
+}
+
+/// A position that means the same on every device.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Position {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    pub offset: usize,
+    pub quote: String,
+    pub part: f64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Place {
+    pub section: usize,
+    pub block: usize,
+    pub byte: usize,
+}
+
+/// Opens a book. `name` is its file name.
+pub fn open(bytes: Vec<u8>, name: &str) -> Result<Book> {
+    let (stem, extension) = name.rsplit_once('.').unwrap_or((name, ""));
+    let mut book = if bytes.starts_with(b"PK") {
+        epub::open(bytes)?
+    } else if ["txt", "text"].contains(&extension.to_lowercase().as_str()) {
+        open_text(&bytes)?
+    } else {
+        bail!("Shelf cannot read this kind of file");
+    };
+
+    if book.title.is_empty() {
+        book.title = stem.into();
+    }
+    Ok(book)
+}
+
+fn open_text(bytes: &[u8]) -> Result<Book> {
+    ensure!(bytes.len() as u64 <= MAX_FILE, "The file is too large");
+    let text = decode(bytes, guess_encoding);
+    let is_wrapped = text
+        .lines()
+        .all(|it| it.chars().count() <= LONGEST_WRAPPED_LINE);
+
+    let mut builder = Builder::default();
+    let mut length = 0;
+    for line in text.lines() {
+        let is_new =
+            !is_wrapped || line.is_empty() || line.starts_with(char::is_whitespace);
+        if is_new {
+            builder.flush();
+        }
+        if is_new && length > SECTION_LENGTH {
+            builder.cut();
+            length = 0;
+        }
+        builder.text(line);
+        builder.text("\n");
+        length += line.len();
+    }
+
+    let sections = builder.finish(0);
+    let files = sections.iter().map(|it| {
+        let size = it.blocks.iter().map(|block| block.text.len() as u64).sum();
+        (String::new(), size)
+    });
+    Ok(Book {
+        title: String::new(),
+        author: String::new(),
+        language: String::new(),
+        isbn: String::new(),
+        cover: None,
+        right_to_left: false,
+        text: Text {
+            sections: with_parts(files.collect()),
+            contents: Vec::new(),
+            source: Source::Whole(sections),
+        },
+    })
+}
+
+/// Adds the share of the book to the path and size of each section.
+fn with_parts(files: Vec<(String, u64)>) -> Vec<SectionInfo> {
+    let total = files.iter().map(|(_, size)| size).sum::<u64>().max(1) as f64;
+    let mut end = 0;
+    let section = |(path, size)| {
+        let start = end;
+        end += size;
+        SectionInfo {
+            path,
+            part: start as f64 / total..end as f64 / total,
+        }
+    };
+    files.into_iter().map(section).collect()
+}
+
+/// Reads text with `fallback` if it has no mark at the start and is not UTF-8.
+fn decode(bytes: &[u8], fallback: fn(&[u8]) -> &'static Encoding) -> String {
+    let marked = Encoding::for_bom(bytes).map(|(encoding, _)| encoding);
+    let text = match std::str::from_utf8(bytes) {
+        Ok(text) if marked.is_none() => text.into(),
+        _ => marked.unwrap_or_else(|| fallback(bytes)).decode(bytes).0,
+    };
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+fn guess_encoding(bytes: &[u8]) -> &'static Encoding {
+    let mut detector = EncodingDetector::new(Iso2022JpDetection::Deny);
+    detector.feed(bytes, true);
+    detector.guess(None, Utf8Detection::Allow)
+}
+
+impl Text {
+    pub fn section(&self, number: usize) -> Result<Section> {
+        match &self.source {
+            Source::Archive(archive) => {
+                let info = self.sections.get(number).context("No such section")?;
+                archive.section(&info.path, number)
+            }
+            Source::Whole(sections) => {
+                sections.get(number).cloned().context("No such section")
+            }
+        }
+    }
+
+    /// The bytes of a picture, not decoded.
+    pub fn image(&self, path: &str) -> Result<Vec<u8>> {
+        match &self.source {
+            Source::Archive(archive) => archive.bytes(path),
+            Source::Whole(_) => bail!("The book has no pictures"),
+        }
+    }
+
+    /// Where a link or an entry of the table of contents leads to.
+    pub fn follow(&self, target: &str) -> Option<Place> {
+        let (path, id) = target.split_once('#').unwrap_or((target, ""));
+        let number = self
+            .sections
+            .iter()
+            .position(|section| section.path == path)?;
+        let start = Place {
+            section: number,
+            ..Place::default()
+        };
+        if id.is_empty() {
+            return Some(start);
+        }
+
+        let blocks = self.section(number).ok()?.blocks;
+        let block = blocks
+            .iter()
+            .position(|block| block.ids.iter().any(|it| it == id));
+        Some(Place {
+            block: block.unwrap_or(0),
+            ..start
+        })
+    }
+
+    pub fn position(&self, section: &Section, block: usize, byte: usize) -> Position {
+        let start = section.counted_before(block, byte);
+        let (before, after) = section.counted.split_at(start);
+        let path = &self.sections[section.number].path;
+        Position {
+            file: Some(path.clone()).filter(|path| !path.is_empty()),
+            offset: before.chars().count(),
+            quote: after.chars().take(QUOTE_LENGTH).collect(),
+            part: self.part_at(section, start),
+        }
+    }
+
+    /// The best place there is, also if the text has changed.
+    pub fn find(&self, position: &Position) -> Place {
+        self.find_in_file(position)
+            .or_else(|| self.find_in_book(position))
+            .unwrap_or_else(|| self.find_part(position.part))
+    }
+
+    fn find_in_file(&self, position: &Position) -> Option<Place> {
+        let path = position.file.as_deref().unwrap_or_default();
+        let number = self
+            .sections
+            .iter()
+            .position(|section| section.path == path)?;
+        let section = self.section(number).ok()?;
+        let target = byte_of(&section.counted, position.offset);
+        let found = nearest(&section.counted, &position.quote, target)?;
+        Some(self.place(&section, found))
+    }
+
+    fn find_in_book(&self, position: &Position) -> Option<Place> {
+        let files = match &self.source {
+            Source::Archive(_) => self.sections.len(),
+            Source::Whole(_) => 1,
+        };
+        let found = (0..files).filter_map(|number| {
+            let section = self.section(number).ok()?;
+            let target = self.byte_at(&section, position.part);
+            let found = nearest(&section.counted, &position.quote, target)?;
+            let distance = (self.part_at(&section, found) - position.part).abs();
+            Some((distance, self.place(&section, found)))
+        });
+        found
+            .min_by(|(one, _), (other, _)| one.total_cmp(other))
+            .map(|(_, place)| place)
+    }
+
+    fn find_part(&self, part: f64) -> Place {
+        let number = self
+            .sections
+            .partition_point(|section| section.part.end <= part);
+        let number = number.min(self.sections.len() - 1);
+        match self.section(number) {
+            Ok(section) => self.place(&section, self.byte_at(&section, part)),
+            Err(_) => Place {
+                section: number,
+                ..Place::default()
+            },
+        }
+    }
+
+    fn file_part(&self, section: &Section) -> Range<f64> {
+        match &self.source {
+            Source::Archive(_) => self.sections[section.number].part.clone(),
+            Source::Whole(_) => 0.0..1.0,
+        }
+    }
+
+    fn part_at(&self, section: &Section, byte: usize) -> f64 {
+        let part = self.file_part(section);
+        let before = section.counted[..byte].chars().count() as f64;
+        let all = section.counted.chars().count().max(1) as f64;
+        part.start + before / all * (part.end - part.start)
+    }
+
+    fn byte_at(&self, section: &Section, part: f64) -> usize {
+        let file = self.file_part(section);
+        let share = ((part - file.start) / (file.end - file.start)).clamp(0.0, 1.0);
+        let offset = share * section.counted.chars().count() as f64;
+        byte_of(&section.counted, offset as usize)
+    }
+
+    fn place(&self, section: &Section, byte: usize) -> Place {
+        let sections = match &self.source {
+            Source::Archive(_) => std::slice::from_ref(section),
+            Source::Whole(sections) => sections,
+        };
+        let place = sections.iter().find_map(|section| section.place_of(byte));
+        place.unwrap_or_else(|| sections[sections.len() - 1].end())
+    }
+}
+
+fn byte_of(text: &str, offset: usize) -> usize {
+    text.char_indices()
+        .nth(offset)
+        .map_or(text.len(), |(byte, _)| byte)
+}
+
+/// The start of the quote closest to `target`, the earlier one if two are equally close.
+fn nearest(text: &str, quote: &str, target: usize) -> Option<usize> {
+    let end = text.floor_char_boundary(target.saturating_add(quote.len()));
+    let before = text[..end].rfind(quote);
+    let after = text[target..].find(quote).map(|start| target + start);
+    let distance =
+        |found: &usize| text[target.min(*found)..target.max(*found)].chars().count();
+    before.into_iter().chain(after).min_by_key(distance)
+}
