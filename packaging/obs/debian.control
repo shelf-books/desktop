@@ -1,7 +1,7 @@
 Source: shelf-books
 Section: misc
 Priority: optional
-Maintainer: The Shelf contributors <https://github.com/shelf-books/desktop/issues>
+Maintainer: The Shelf contributors <shelf-books@users.noreply.github.com>
 Build-Depends: debhelper-compat (= 13), libxkbcommon-x11-0
 Standards-Version: 4.7.0
 Homepage: https://shlf.bid

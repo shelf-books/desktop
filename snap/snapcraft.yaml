@@ -33,18 +33,14 @@ apps:
       - removable-media
 
 parts:
-  rust-deps:
-    plugin: nil
-    build-packages: [rustup]
-
   shelf-books:
-    plugin: rust
-    after: [rust-deps]
+    plugin: nil
     source: .
-    rust-path: [crates/shelf]
-    build-packages: [libfontconfig-dev, libxkbcommon-x11-dev, pkg-config]
+    build-packages:
+      [gcc, git, libfontconfig-dev, libxkbcommon-x11-dev, pkg-config, python3, rustup]
     override-build: |
-      craftctl default
+      rustup default stable
+      cargo install --locked --path crates/shelf --root "$CRAFT_PART_INSTALL"
       craftctl set version="$(grep -m1 -oP '^version = "\K[0-9.]+' Cargo.toml)"
       id=bid.shlf.Shelf share=$CRAFT_PART_INSTALL/share
       install -Dm644 packaging/$id.desktop -t "$share/applications"

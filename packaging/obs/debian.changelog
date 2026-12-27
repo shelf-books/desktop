@@ -2,4 +2,4 @@ shelf-books (@VERSION@-1) stable; urgency=medium
 
   * See https://github.com/shelf-books/desktop/releases
 
- -- The Shelf contributors <https://github.com/shelf-books/desktop/issues>  @DATE@
+ -- The Shelf contributors <shelf-books@users.noreply.github.com>  @DATE@
