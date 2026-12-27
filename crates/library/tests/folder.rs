@@ -360,3 +360,22 @@ fn broken_files_are_named_and_change_nothing() {
     let ours = written(&desk.shared("shelf-sync-desk.json"));
     assert_eq!(ours["entries"][0]["shelf"], "Want");
 }
+
+#[test]
+fn bookmarks_with_only_a_page_stay_apart() {
+    let mut desk = Desk::new();
+    let mut phone = android();
+    phone["bookmarks"]["-5"] = json!([{ "page": 3 }, { "section": 7, "page": 7 }]);
+    desk.sync(phone);
+
+    let bookmarks = desk.library.marks("bookmark", "book:5").unwrap();
+    let mut ids: Vec<_> = bookmarks.iter().map(|(id, _)| id.as_str()).collect();
+    ids.sort_unstable();
+    // SHA-256 of "book:5\n3\n0" and "book:5\n7\n0".
+    let mut expected = [
+        "bookmark:2ab0341817060c18b48be5f787457eb8",
+        "bookmark:9b0564779d278bd006174ba0058f3b89",
+    ];
+    expected.sort_unstable();
+    assert_eq!(ids, expected);
+}

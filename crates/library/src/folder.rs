@@ -558,10 +558,19 @@ impl Mark {
     }
 
     fn item(&self, book: &str, mark: &Fields) -> String {
+        let is_zero = |name| mark.get(name).and_then(Value::as_i64).unwrap_or(0) == 0;
+        // Bookmarks in PDFs and comics have only a page.
+        let is_page =
+            self.kind == BOOKMARK.kind && is_zero("section") && is_zero("offset");
+
         let mut id = book.to_owned();
         for name in self.id {
             id.push('\n');
-            match mark.get(*name) {
+            let field = match *name {
+                "section" if is_page => "page",
+                name => name,
+            };
+            match mark.get(field) {
                 Some(Value::String(text)) => id += text,
                 Some(value) => id += &value.to_string(),
                 None if *name == "text" => {}
