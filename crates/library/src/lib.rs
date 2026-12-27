@@ -16,7 +16,7 @@ pub use shelf::{Book, Order, Shelf};
 pub use sync::{Change, Store, device_id};
 
 use anyhow::Result;
-use jiff::ZonedDateTime;
+use jiff::{Timestamp, ZonedDateTime};
 use rusqlite::Connection;
 use serde_json::{Map, Value, json};
 use std::{
@@ -165,6 +165,16 @@ impl Library {
             changes.push(change(&day, json!({ "pages": pages }), None));
         }
         self.store.set(changes)
+    }
+
+    /// Moves a book the user wanted to read to those being read. Not a step for `undo`.
+    pub fn start_reading(&self, book: &str) -> Result<()> {
+        let fields = self.store.item(book)?;
+        if fields.get("shelf") != Some(&"Want".into()) {
+            return Ok(());
+        }
+        self.store
+            .set(vec![change(book, put_on(&fields, "Reading"), None)])
     }
 
     /// The pages read on each day, such as `2026-12-27`, on all devices.
@@ -336,5 +346,25 @@ fn fields(value: Value) -> Fields {
     match value {
         Value::Object(fields) => fields,
         _ => Fields::new(),
+    }
+}
+
+/// Moving a book to another shelf also dates it, and reading it again keeps when it was
+/// read before. The app for Android does the same.
+pub fn put_on(book: &Fields, shelf: &str) -> Value {
+    let now = Timestamp::now().as_millisecond();
+    let started = book.get("started").cloned().unwrap_or(json!(0));
+    let finished = book.get("finished").and_then(Value::as_i64);
+    match (shelf, finished) {
+        ("Reading", Some(finished)) => json!({
+            "shelf": shelf,
+            "started": now,
+            "finished": null,
+            "page": null,
+            format!("read:{finished}"): started,
+        }),
+        ("Reading", None) => json!({ "shelf": shelf, "started": now }),
+        ("Read", _) => json!({ "shelf": shelf, "finished": now }),
+        _ => json!({ "shelf": shelf }),
     }
 }

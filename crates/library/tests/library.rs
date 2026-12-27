@@ -244,6 +244,20 @@ fn finds_books_in_folders() {
 }
 
 #[test]
+fn starts_reading_only_wanted_books() {
+    let (_folder, mut library) = new_library();
+    let wanted = json!({ "shelf": "Want", "started": 5, "finished": 9 });
+    set(&mut library, "work:1", wanted);
+    set(&mut library, "work:2", json!({ "shelf": "Abandoned" }));
+    library.start_reading("work:1").unwrap();
+    library.start_reading("work:2").unwrap();
+
+    assert_eq!(field(&library, "work:1", "shelf"), "Reading");
+    assert_eq!(field(&library, "work:1", "read:9"), 5);
+    assert_eq!(field(&library, "work:2", "shelf"), "Abandoned");
+}
+
+#[test]
 fn keeps_lists_positions_and_pages() {
     let (_folder, mut library) = new_library();
     let lists = [list(" Zum  Lesen, bald "), list("ÄRZTE")];
