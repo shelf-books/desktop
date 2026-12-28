@@ -183,6 +183,13 @@ pub struct Texts {
     pub popular: &'static str,
     pub newest: &'static str,
     pub best: &'static str,
+    pub for_you: &'static str,
+    pub like: &'static str,
+    pub next_after: &'static str,
+    pub as_in: &'static str,
+    pub dismiss: &'static str,
+    pub dismissed: &'static str,
+    pub no_suggestions: &'static str,
 }
 
 const ENGLISH: Texts = Texts {
@@ -372,6 +379,13 @@ const ENGLISH: Texts = Texts {
     popular: "Most read",
     newest: "Newest",
     best: "Best rated",
+    for_you: "For you",
+    like: "Like",
+    next_after: "next after",
+    as_in: "as in",
+    dismiss: "Not for me",
+    dismissed: "This book is no longer suggested",
+    no_suggestions: "Rate a few books or put them on a shelf, then suggestions appear here.",
 };
 
 const GERMAN: Texts = Texts {
@@ -566,6 +580,14 @@ const GERMAN: Texts = Texts {
     popular: "Meistgelesen",
     newest: "Neueste",
     best: "Am besten bewertet",
+    for_you: "Für dich",
+    like: "Wie",
+    next_after: "weiter nach",
+    as_in: "wie in",
+    dismiss: "Nichts für mich",
+    dismissed: "Dieses Buch wird nicht mehr vorgeschlagen",
+    no_suggestions: "Bewerte ein paar Bücher oder stelle sie in ein Regal, \
+        dann erscheinen hier Vorschläge.",
 };
 
 /// By their codes, in English and German.

@@ -19,6 +19,8 @@ There is no release yet. What the first one will have:
   settings, about 8 GB, to search it without internet.
 - **Pages** for authors, series, categories, tags and languages, each with your books or those
   of the whole catalogue. A series shows its volumes in order and which ones you have.
+- **For you**: books to read next, each with the reason, such as a rare topic it shares with a
+  book you liked. Chosen on your computer, and "Not for me" keeps a book away.
 - **Filters** by author, series, category, tag, language, year, rating and shelf, in the
   library and in the catalogue, and more ways to sort.
 - **Search** that suggests authors, series, tags and books while you type.

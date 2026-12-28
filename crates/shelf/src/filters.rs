@@ -133,7 +133,7 @@ impl LibraryView {
     fn filter_kinds(&self) -> Vec<Kind> {
         let page = self.visit.page().map(|(kind, _)| kind);
         let kinds: &[Kind] = match self.visit.is_catalogue() {
-            true if page == Some(Kind::Series) => &[],
+            true if page == Some(Kind::Series) || self.visit.is_for_you() => &[],
             true => &[Kind::Category, Kind::Tag, Kind::Language, Kind::Decade],
             false => &Kind::ALL,
         };
@@ -214,7 +214,8 @@ impl LibraryView {
                 cx,
             )
         });
-        let sort = (!is_index && !is_series).then(|| {
+        let has_sort = !is_index && !is_series && !self.visit.is_for_you();
+        let sort = has_sort.then(|| {
             let is_open = self.menu.open == Some(Menu::Sort);
             let button =
                 text_menu("sort", TEXTS.sort, icon!("arrow-up-down"), is_open, theme);

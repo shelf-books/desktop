@@ -9,6 +9,7 @@ use crate::{
     catalogue::CATALOGUE,
     covers::Covers,
     library_view::LibraryView,
+    recommendations::FOR_YOU,
     texts::TEXTS,
     theme::{GAP, SERIF, Theme, icon},
 };
@@ -18,7 +19,11 @@ use gpui::{
 };
 use library::{Entry, Kind, Shelf, Wanted, matches};
 use serde_json::Value;
-use std::{collections::BTreeSet, ops::Range, sync::Arc};
+use std::{
+    collections::{BTreeSet, HashMap},
+    ops::Range,
+    sync::Arc,
+};
 
 actions!(shelf, [Back]);
 
@@ -59,6 +64,8 @@ pub struct Found {
     pub shelf: Arc<Shelf>,
     pub shown: Vec<usize>,
     pub values: Vec<Entry>,
+    /// Why a book is suggested, by its item.
+    pub reasons: HashMap<String, SharedString>,
     pub error: Option<anyhow::Error>,
 }
 
@@ -71,7 +78,11 @@ impl Visit {
     }
 
     pub fn is_catalogue(&self) -> bool {
-        self.is_whole || self.place == CATALOGUE
+        self.is_whole || self.place == CATALOGUE || self.is_for_you()
+    }
+
+    pub fn is_for_you(&self) -> bool {
+        self.place == FOR_YOU
     }
 
     /// The kind of which all values are shown.

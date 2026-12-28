@@ -57,6 +57,8 @@ The Windows installer has no certificate of its own yet, so Windows warns about 
   adds its own library too. After a device is removed it gets nothing new, but keeps what it
   already has.
 - The switch for looking up books does not turn off sync. Removing all devices does.
+- The page "For you" asks shlf.bid about up to eight of the last liked books, each in a request
+  of its own, unless the catalogue was downloaded. Ratings and notes are never sent.
 - What is typed into the search of the catalogue also goes to shlf.bid, unless the whole
   catalogue was downloaded in the settings. Then only covers are still loaded from there. The
   search of the own library never leaves the computer.

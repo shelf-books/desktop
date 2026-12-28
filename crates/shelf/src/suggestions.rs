@@ -78,7 +78,7 @@ impl LibraryView {
         }
         let shelf = self.newest.clone();
         let covers = self.covers.clone();
-        let is_catalogue = self.visit.is_catalogue();
+        let is_catalogue = self.visit.is_catalogue() && !self.visit.is_for_you();
         self.suggestions.chosen = None;
         self.suggestions.searching = cx.spawn(async move |view, cx| {
             let typed = query.clone();
