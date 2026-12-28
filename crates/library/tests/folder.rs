@@ -265,7 +265,7 @@ fn books_linked_on_the_phone_become_one() {
     let mut desk = Desk::new();
     let mut phone = android();
     desk.sync(phone.clone());
-    desk.set("book:5", json!({ "file": "ab" }));
+    desk.set("book:5", json!({ "file": "ab", "fileType": "epub" }));
 
     let later = i64::MAX / 2;
     phone["entries"][1] =
@@ -280,6 +280,8 @@ fn books_linked_on_the_phone_become_one() {
 
     assert_eq!(desk.library.shelf(Order::Added).unwrap().books.len(), 2);
     assert_eq!(desk.item("work:42")["file"], "ab");
+    assert_eq!(desk.item("work:42")["fileType"], "epub");
+    assert!(!ours.to_string().contains("fileType"));
     assert_eq!(desk.item("book:5")["same"], "work:42");
     assert_eq!(desk.library.marks("bookmark", "work:42").unwrap().len(), 1);
     assert_eq!(ours["linked"], json!({ "-5": 42 }));

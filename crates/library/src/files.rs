@@ -27,7 +27,12 @@ use walkdir::{DirEntry, WalkDir};
 
 pub(crate) const MAX_BOOK: u64 = 512 * 1024 * 1024;
 /// Most PDF, Word, text and HTML files in folders are no books.
-const BOOKS: [&str; 6] = ["azw", "azw3", "cbz", "epub", "fb2", "mobi"];
+const BOOKS: [&str; 7] = ["azw", "azw3", "cbz", "epub", "fb2", "fb2.zip", "mobi"];
+/// Endings that the content cannot always tell apart.
+const ALIKE: [&[&str]; 2] = [
+    &["azw", "azw3", "mobi", "prc"],
+    &["fb2", "htm", "html", "text", "txt", "xhtml"],
+];
 /// Windows allows 260 characters for the whole path.
 const MAX_NAME: usize = 100;
 
@@ -75,10 +80,7 @@ impl Cover {
 
 /// The files, and all files of books inside of the folders.
 pub fn find_books(paths: &[PathBuf]) -> Vec<PathBuf> {
-    let is_book = |path: &Path| {
-        let extension = path.extension().unwrap_or_default();
-        BOOKS.iter().any(|it| extension.eq_ignore_ascii_case(it))
-    };
+    let is_book = |path: &Path| BOOKS.contains(&ending(path).as_str());
     let entries = paths.iter().flat_map(WalkDir::new).flatten();
     let files = entries.filter(|entry| {
         let is_given = entry.depth() == 0;
@@ -94,8 +96,9 @@ impl Library {
         let mut covers = Vec::new();
 
         // Both come from other devices, so they could be any path or address.
-        let is_hash = |it: &&str| it.bytes().all(|byte| byte.is_ascii_hexdigit());
-        let chosen = text(&book, "cover").filter(is_hash);
+        let is_hex =
+            |it: &&str| !it.is_empty() && it.bytes().all(|byte| byte.is_ascii_hexdigit());
+        let chosen = text(&book, "cover").filter(is_hex);
         covers.extend(chosen.map(|hash| Cover::Picture(self.covers.join(hash))));
         let address = text(&book, "coverUrl").filter(|it| is_cover_address(it));
         covers.extend(address.map(|it| Cover::Online(it.into())));
@@ -122,10 +125,70 @@ impl Library {
 
     /// The file of a book, also if it was moved or renamed inside the folder.
     pub fn file(&self, book: &str) -> Result<Option<PathBuf>> {
-        let book = self.store.item(book)?;
-        let Some(hash) = book.get("file").and_then(Value::as_str) else {
+        let fields = self.store.item(book)?;
+        let Some(hash) = text(&fields, "file") else {
             return Ok(None);
         };
+        let path = self.search(hash)?;
+        if let Some(path) = &path
+            && !fields.contains_key("fileType")
+        {
+            // Without a time, so it never replaces the type of a newer file.
+            let set = json!({ "fileType": ending(path) });
+            self.store.set(vec![change(book, set, Some(0))])?;
+        }
+        Ok(path)
+    }
+
+    /// The book file or chosen cover with this hash, to send it to another device.
+    pub fn find_file(&self, sha256: &str) -> Result<Option<PathBuf>> {
+        let is_digit = |byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
+        if sha256.len() != 64 || !sha256.bytes().all(is_digit) {
+            return Ok(None);
+        }
+
+        let picture = self.covers.join(sha256);
+        if picture.is_file() {
+            return Ok(Some(picture));
+        }
+        if !self.texts("file")?.values().any(|hash| hash == sha256) {
+            return Ok(None);
+        }
+        self.search(sha256)
+    }
+
+    /// Moves the file of a book, which came from another device to `path`, into the
+    /// folder of the library. Not a step for `undo`.
+    pub fn receive(&self, book: &str, path: &Path) -> Result<PathBuf> {
+        let is_outside = !path.canonicalize()?.starts_with(&self.books);
+        ensure!(
+            is_outside,
+            "The file is already in the folder of the library"
+        );
+
+        let fields = self.store.item(book)?;
+        let get = |name| text(&fields, name).unwrap_or_default();
+        let bytes = read(path, MAX_BOOK)?;
+        let hash = sha256(&bytes);
+        ensure!(hash == get("file"), "This is not the file of the book");
+
+        if self.located(&hash)?.is_none() {
+            // The type can be missing, wrong or a path, so the content decides.
+            let found = formats::ending(bytes)?;
+            let named = get("fileType");
+            let is_alike = |it: &&[&str]| it.contains(&found) && it.contains(&named);
+            let ending = if ALIKE.iter().any(is_alike) {
+                named
+            } else {
+                found
+            };
+            self.save(path, &hash, get("title"), get("author"), ending)?;
+        }
+        fs::remove_file(path)?;
+        self.file(book)?.context("The file is gone")
+    }
+
+    fn search(&self, hash: &str) -> Result<Option<PathBuf>> {
         if let Some(path) = self.located(hash)? {
             return Ok(Some(path));
         }
@@ -207,13 +270,16 @@ impl Library {
         let item = self.item_for(known, &mut book, hash.as_deref(), find)?;
 
         let old = self.store.item(&item)?;
-        if let Some(hash) = &hash {
-            book.insert("file".into(), hash.as_str().into());
-        }
         book.entry("added").or_insert(now()?.into());
         book.retain(|name, value| {
             !old.contains_key(name) && !value.is_null() && value != "" && value != 0
         });
+        if let Some(source) = &source
+            && !old.contains_key("file")
+        {
+            book.insert("file".into(), source.hash.as_str().into());
+            book.insert("fileType".into(), ending(&source.path).into());
+        }
         // An old time would lose against the time it was removed.
         let is_removed = old.contains_key("removed");
         let time = time.filter(|_| !is_removed);
@@ -293,22 +359,33 @@ impl Library {
             return self.locate(&path, &source.hash);
         }
 
+        let ending = ending(&source.path);
+        self.save(&path, &source.hash, title, author, &ending)
+    }
+
+    /// Copies a file to `Author/Title.ending`.
+    fn save(
+        &self,
+        path: &Path,
+        hash: &str,
+        title: &str,
+        author: &str,
+        ending: &str,
+    ) -> Result<()> {
         let folder = self.books.join(file_name(author));
         fs::create_dir_all(&folder)?;
-        let extension = path.extension().unwrap_or_default().to_string_lossy();
-        let extension = file_name(&extension.to_lowercase());
-        let title = file_name(title);
+        let (title, ending) = (file_name(title), file_name(ending));
         let mut file = NamedTempFile::new_in(&folder)?;
-        io::copy(&mut File::open(&path)?, &mut file)?;
+        io::copy(&mut File::open(path)?, &mut file)?;
 
         for number in 1.. {
             let name = match number {
-                1 => format!("{title}.{extension}"),
-                _ => format!("{title} ({number}).{extension}"),
+                1 => format!("{title}.{ending}"),
+                _ => format!("{title} ({number}).{ending}"),
             };
             let path = folder.join(name);
             match file.persist_noclobber(&path) {
-                Ok(_) => return self.locate(&path, &source.hash),
+                Ok(_) => return self.locate(&path, hash),
                 Err(error) if path.exists() => file = error.file,
                 Err(error) => return Err(error.error.into()),
             }
@@ -430,6 +507,17 @@ fn file_name(text: &str) -> String {
         name if name.is_empty() => "Unknown".into(),
         name => name,
     }
+}
+
+/// What `fileType` holds: the ending in lower case, such as `epub` or `fb2.zip`.
+fn ending(path: &Path) -> String {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let name = name.to_lowercase();
+    if name.ends_with(".fb2.zip") {
+        return "fb2.zip".into();
+    }
+    let extension = Path::new(&name).extension().unwrap_or_default();
+    extension.to_string_lossy().into_owned()
 }
 
 /// Size and time of the last change, to notice when a file is another one.

@@ -3,7 +3,7 @@
 
 use formats::{
     Align, Book, Chapter, Content, Kind, PagePosition, Pages, Place, Position, Protected,
-    Section, Style, Text, open, picture,
+    Section, Style, Text, ending, open, picture,
 };
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
 use std::io::{Cursor, Write};
@@ -849,6 +849,21 @@ fn png(width: u32, height: u32) -> Vec<u8> {
         .write_to(&mut bytes, ImageFormat::Png)
         .unwrap();
     bytes.into_inner()
+}
+
+#[test]
+fn tells_archives_apart_without_their_name() {
+    let files = [
+        ("META-INF/container.xml", "epub"),
+        ("word/document.xml", "docx"),
+        ("Momo.fb2", "fb2.zip"),
+        ("p1.png", "cbz"),
+    ];
+    for (name, expected) in files {
+        let bytes = archive(&[(name, &png(1, 1))]);
+        assert_eq!(ending(bytes).unwrap(), expected);
+    }
+    assert!(ending(archive(&[("notes.txt", b"x")])).is_err());
 }
 
 #[test]

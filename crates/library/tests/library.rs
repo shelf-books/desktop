@@ -4,6 +4,7 @@
 use library::{Change, Cover, Found, Library, Order, find_books, list, new_item};
 use rusqlite::Connection;
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
     fs,
@@ -61,6 +62,10 @@ fn titles(library: &Library, query: &str) -> Vec<String> {
     found
         .map(|index| shelf.books[index].title.clone())
         .collect()
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
 }
 
 fn field(library: &Library, item: &str, name: &str) -> Value {
@@ -216,6 +221,9 @@ fn covers_never_leave_the_library() {
         [Cover::Book(_)]
     ));
 
+    set(&mut library, &book, json!({ "cover": "" }));
+    assert_eq!(library.covers(&book).unwrap().len(), 1);
+
     let fields = json!({ "language": "de-AT", "cover": "ab12" });
     set(&mut library, "work:7", fields);
     let covers = library.covers("work:7").unwrap();
@@ -233,13 +241,15 @@ fn finds_books_in_folders() {
     write(&folder, "books/bill.pdf", "");
     write(&folder, "books/letter.docx", "");
     let comic = write(&folder, "books/b/Two.cbz", "");
+    let zipped = write(&folder, "books/b/Three.FB2.zip", "");
+    write(&folder, "books/b/other.zip", "");
     let given = write(&folder, "Two.txt", "");
 
     let found = find_books(&[folder.path().join("books"), given.clone()]);
 
     assert_eq!(
         HashSet::from_iter(found),
-        HashSet::from([deep, comic, given])
+        HashSet::from([deep, comic, zipped, given])
     );
 }
 
@@ -408,6 +418,149 @@ fn files_with_the_same_name_do_not_replace_each_other() {
 }
 
 #[test]
+fn file_and_type_come_from_the_same_file() {
+    let (folder, mut library) = new_library();
+    let text = write(&folder, "in/Momo.TXT", "Beppo");
+    let page = write(&folder, "in/Momo.html", "<p>Beppo</p>");
+    let types = |library: &Library, book| {
+        ["file", "fileType"].map(|name| field(library, book, name))
+    };
+    let first = add(&mut library, &text);
+    let second = add(&mut library, &page);
+    assert_eq!(field(&library, &first, "fileType"), "txt");
+    let of_page = types(&library, &second);
+    assert_eq!(of_page[1], "html");
+
+    set(&mut library, "work:1", json!({ "title": "Momo" }));
+    library.merge(&second, "work:1").unwrap();
+    assert_eq!(types(&library, "work:1"), of_page);
+
+    set(&mut library, &first, json!({ "fileType": null }));
+    let hash = field(&library, &first, "file");
+    library.merge("work:1", &first).unwrap();
+    assert_eq!(types(&library, &first), [hash.clone(), Value::Null]);
+    add(&mut library, &page);
+    assert_eq!(types(&library, &first), [hash, Value::Null]);
+}
+
+#[test]
+fn an_older_book_gets_its_type_when_it_is_found() {
+    let (folder, mut library) = new_library();
+    let path = write(&folder, "books/Momo.fb2.zip", "Beppo");
+    let hash = "2d217896f1b3e6b4";
+    set(
+        &mut library,
+        "work:1",
+        json!({ "title": "Momo", "file": hash }),
+    );
+    assert_eq!(library.file("work:1").unwrap(), None);
+    assert_eq!(field(&library, "work:1", "fileType"), Value::Null);
+
+    set(&mut library, "work:1", json!({ "file": sha256(b"Beppo") }));
+    let found = library.file("work:1").unwrap();
+    assert_eq!(found, Some(path.canonicalize().unwrap()));
+    assert_eq!(field(&library, "work:1", "fileType"), "fb2.zip");
+}
+
+#[test]
+fn finds_only_files_of_the_library_by_hash() {
+    let (folder, mut library) = new_library();
+    let path = write(&folder, "Momo.txt", "Beppo");
+    let book = add(&mut library, &path);
+    let hash = sha256(b"Beppo");
+    let moved = library
+        .file(&book)
+        .unwrap()
+        .unwrap()
+        .with_file_name("a.txt");
+    fs::rename(library.file(&book).unwrap().unwrap(), &moved).unwrap();
+    assert_eq!(library.find_file(&hash).unwrap(), Some(moved));
+
+    let cover = sha256(b"picture");
+    let picture = write(&folder, &format!("library.covers/{cover}"), "picture");
+    assert_eq!(library.find_file(&cover).unwrap(), Some(picture));
+
+    write(&folder, "books/private.txt", "private");
+    write(&folder, "library.covers/ab", "");
+    let upper = hash.to_uppercase();
+    let foreign = sha256(b"private");
+    for hash in [&foreign, &upper, "ab", "", "../library.db"] {
+        assert_eq!(library.find_file(hash).unwrap(), None, "{hash}");
+    }
+}
+
+#[test]
+fn receives_only_the_file_of_the_book() {
+    let (folder, mut library) = new_library();
+    let books = folder.path().join("books").canonicalize().unwrap();
+    let path = write(&folder, "incoming", "Beppo");
+    let book = |file: &str, ending: &str| {
+        json!({
+            "title": "../Momo", "author": "../..", "file": file, "fileType": ending
+        })
+    };
+    let hash = sha256(b"Beppo");
+    set(&mut library, "work:1", book(&sha256(b"other"), "txt"));
+    assert!(library.receive("work:1", &path).is_err());
+    assert!(path.exists());
+
+    set(&mut library, "work:1", book(&hash, "../exe"));
+    let received = library.receive("work:1", &path).unwrap();
+    assert!(received.starts_with(&books));
+    assert_eq!(received.strip_prefix(&books).unwrap().iter().count(), 2);
+    assert!(received.to_str().unwrap().ends_with("Momo.txt"));
+    assert_eq!(fs::read_to_string(&received).unwrap(), "Beppo");
+    assert!(!path.exists());
+    assert_eq!(library.file("work:1").unwrap(), Some(received.clone()));
+
+    let again = write(&folder, "incoming", "Beppo");
+    assert_eq!(library.receive("work:1", &again).unwrap(), received);
+    assert!(library.receive("work:1", &received).is_err());
+    assert!(received.exists());
+}
+
+#[test]
+fn receives_files_with_a_missing_or_wrong_type() {
+    let (folder, mut library) = new_library();
+    let kindle = format!("{}BOOKMOBI", " ".repeat(60));
+    let files = [
+        ("%PDF-1.7", None, "pdf"),
+        ("%PDF-1.8", Some("epub"), "pdf"),
+        (&kindle, None, "mobi"),
+        (&format!("{kindle}3"), Some("azw3"), "azw3"),
+        ("<html>", None, "html"),
+        ("<html> ", Some("txt"), "txt"),
+        ("<?xml?><FictionBook>", None, "fb2"),
+        ("Beppo", None, "txt"),
+        ("Gigi", Some("epub"), "txt"),
+    ];
+    for (number, (content, named, ending)) in files.into_iter().enumerate() {
+        let item = format!("work:{}", number + 1);
+        let hash = sha256(content.as_bytes());
+        let book = json!({ "title": "Momo", "file": hash, "fileType": named });
+        set(&mut library, &item, book);
+        let path = write(&folder, "incoming", content);
+
+        let received = library.receive(&item, &path).unwrap();
+        assert_eq!(received.extension().unwrap(), ending, "{content}");
+        let kept = named.unwrap_or(ending);
+        assert_eq!(field(&library, &item, "fileType"), kept, "{content}");
+    }
+
+    for content in ["Rar!\u{1a}\u{7}\0", "{\\rtf1 Beppo}", "PK broken"] {
+        let hash = sha256(content.as_bytes());
+        set(
+            &mut library,
+            "work:99",
+            json!({ "title": "Momo", "file": hash }),
+        );
+        let path = write(&folder, "incoming", content);
+        assert!(library.receive("work:99", &path).is_err(), "{content}");
+        assert!(path.exists());
+    }
+}
+
+#[test]
 fn imports_goodreads_and_exports_the_same() {
     let (folder, mut library) = new_library();
     let goodreads = "Book Id,Title,Author,ISBN,ISBN13,My Rating,Date Read,Date Added,\
@@ -529,6 +682,7 @@ fn imports_calibre_without_changing_it() {
         let file = library.file(&items[0]).unwrap().unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), "epub");
         assert_eq!(file.starts_with(root.canonicalize().unwrap()), !copy);
+        assert_eq!(salt["fileType"], "epub");
         assert_eq!(field(&library, &items[1], "file"), Value::Null, "outside");
 
         assert_eq!(

@@ -237,7 +237,9 @@ impl Library {
         let mut changes = vec![change(book, json!({ "same": into }), time)];
         for (name, (time, value)) in all.get(book).into_iter().flatten() {
             let is_own = ["same", "removed"].contains(&name.as_str());
-            if !is_own && !known.contains_key(name) {
+            // The type belongs to the file, so it is never taken without it.
+            let needed = if name == "fileType" { "file" } else { name };
+            if !is_own && !known.contains_key(needed) {
                 changes.push(change(into, json!({ name: value }), Some(*time)));
             }
         }
