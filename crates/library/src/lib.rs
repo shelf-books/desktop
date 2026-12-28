@@ -11,12 +11,14 @@ mod files;
 mod folder;
 mod import;
 mod offline;
+mod recommend;
 mod shelf;
 
 pub use about::{About, Tag, tag};
 pub use catalogue::{Catalogue, Found, Wanted, author_of};
 pub use check::FileState;
 pub use files::{Cover, Find, find_books};
+pub use recommend::{Own, Reason, Suggestion};
 pub use shelf::{Book, Kind, Order, Shelf, Value as Entry, matches};
 pub use sync::{Change, Store, device_id};
 
