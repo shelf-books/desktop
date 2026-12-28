@@ -3,14 +3,28 @@
 
 name: shelf-books
 title: Shelf
-summary: Keep a library of your books
+summary: Read and manage your books
 description: |
-  A fast, native book app. Add books by dropping files, search while typing, and sort them
-  by shelves, lists and ratings. No account, no ads, no tracking.
+  Shelf keeps all your books in one place, opens them, and helps you find the
+  next one. It stays fast with a hundred thousand books and needs no account.
+  There are no ads and no tracking.
+
+  - Reads EPUB, FB2, MOBI, AZW3, DOCX, HTML, text, PDF and CBZ
+  - Highlights with notes, bookmarks, and pages the way you like them
+  - Shelves, lists, series, tags and ratings, and changes to many books at once
+  - Searches saved as lists that fill themselves
+  - Millions of books of shlf.bid to search, also offline once downloaded
+  - Suggestions that say why, chosen on your computer
+  - Encrypted sync between paired devices
+  - Import from Calibre, Goodreads and StoryGraph
+
+  Looks up books and covers on shlf.bid. A switch in the settings turns that off. To open
+  books from a USB stick, run `snap connect shelf-books:removable-media`.
 license: MIT
 website: https://shlf.bid
 source-code: https://github.com/shelf-books/desktop
 issues: https://github.com/shelf-books/desktop/issues
+contact: https://github.com/shelf-books/desktop/discussions
 icon: packaging/bid.shlf.Shelf.svg
 adopt-info: shelf-books
 

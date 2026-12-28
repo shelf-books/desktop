@@ -1,13 +1,14 @@
 [Desktop Entry]
 Type=Application
 Name=Shelf
-GenericName=Book library
-GenericName[de]=Bücherverwaltung
-Comment=Keep a library of your books
-Comment[de]=Eine Bibliothek für deine Bücher
+GenericName=Book reader and library
+GenericName[de]=Buchleser und Bücherverwaltung
+Comment=Read and manage your books
+Comment[de]=Lies und verwalte deine Bücher
 Exec=shelf-books %F
 Icon=bid.shlf.Shelf
-Categories=Office;
+Categories=Office;Viewer;
 MimeType=application/epub+zip;application/x-fictionbook+xml;application/x-zip-compressed-fb2;application/x-mobipocket-ebook;application/vnd.amazon.mobi8-ebook;application/pdf;application/vnd.comicbook+zip;
-Keywords=ebook;epub;library;
+Keywords=book;books;ebook;reader;library;epub;mobi;pdf;comic;calibre;goodreads;
+Keywords[de]=Buch;Bücher;E-Book;Lesen;Leser;Bibliothek;epub;mobi;pdf;Comic;calibre;goodreads;
 StartupWMClass=bid.shlf.Shelf

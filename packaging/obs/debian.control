@@ -1,5 +1,5 @@
 Source: shelf-books
-Section: misc
+Section: text
 Priority: optional
 Maintainer: The Shelf contributors <shelf-books@users.noreply.github.com>
 Build-Depends: debhelper-compat (= 13), libxkbcommon-x11-0
@@ -10,6 +10,16 @@ Package: shelf-books
 Architecture: amd64
 Depends: ${shlibs:Depends}, libegl1, libvulkan1, libwayland-client0, libwayland-egl1
 Recommends: mesa-vulkan-drivers
-Description: Keep a library of your books
- A fast, native book app. Add books by dropping files, search while typing, and
- sort them by shelves, lists and ratings. No account, no ads, no tracking.
+Description: Read and manage your books
+ Shelf keeps all your books in one place, opens them, and helps you find the
+ next one. It stays fast with a hundred thousand books and needs no account.
+ There are no ads and no tracking.
+ .
+ - Reads EPUB, FB2, MOBI, AZW3, DOCX, HTML, text, PDF and CBZ
+ - Highlights with notes, bookmarks, and pages the way you like them
+ - Shelves, lists, series, tags and ratings, and changes to many books at once
+ - Searches saved as lists that fill themselves
+ - Millions of books of shlf.bid to search, also offline once downloaded
+ - Suggestions that say why, chosen on your computer
+ - Encrypted sync between paired devices
+ - Import from Calibre, Goodreads and StoryGraph

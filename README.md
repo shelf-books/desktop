@@ -2,25 +2,41 @@
 
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18869/badge)](https://www.bestpractices.dev/projects/18869)
 
-A fast, native book app for Windows, Linux and macOS. No account, no ads, no tracking.
+A fast, native book app for Windows and Linux. No account, no ads, no tracking.
 
 <p align="center">
-<picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/library_dark.webp"><img src=".github/assets/library_light.webp" width="100%" alt="All books as covers, with the details of the chosen one beside them"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/library_dark.webp"><img src=".github/assets/library_light.webp" width="100%" alt="All books as covers, with shelves and lists at the side"></picture>
 </p>
 
 <p align="center">
-<picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/table_dark.webp"><img src=".github/assets/table_light.webp" width="100%" alt="The same books as a table with author, shelf and date"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/reader_dark.webp"><img src=".github/assets/reader_light.webp" width="49%" alt="An open book with two pages, a highlight and the table of contents"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/book_dark.webp"><img src=".github/assets/book_light.webp" width="49%" alt="The page of one book with its rating, dates, tags, notes and review"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/table_dark.webp"><img src=".github/assets/table_light.webp" width="49%" alt="The same books as a table with author, shelf, rating, lists and dates"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/for_you_dark.webp"><img src=".github/assets/for_you_light.webp" width="49%" alt="Suggested books, each with the reason why"></picture>
 </p>
 
-> [!NOTE]
-> Shelf for desktop is in development: it keeps a library and opens books, PDFs and
-> comics, but there is nothing to download. To read on your phone today, use
-> [Shelf for Android](https://github.com/shelf-books/android).
+## Install
 
-## What it will do
+| System | How |
+|---|---|
+| Windows | The installer or the portable program from the [newest release] |
+| Any Linux | `sudo snap install shelf-books`, or the archive from the [newest release] |
+| Arch | `shelf-books-bin` from the [AUR](https://aur.archlinux.org/packages/shelf-books-bin) |
+| Debian, Ubuntu, Fedora, openSUSE | [Repository with updates][repository], or the package from the [newest release] |
 
-- **Read**: open a book and start reading, without setting anything up first.
-- **Manage**: sort, complete and correct whole collections, like a librarian.
+There are packages for x64, and for Linux also for ARM. Windows warns about the installer,
+because it has no certificate yet. [How to check a file](.github/SECURITY.md#verify-a-release).
+On your phone, use [Shelf for Android](https://github.com/shelf-books/android).
+
+[newest release]: https://github.com/shelf-books/desktop/releases/latest
+[repository]: https://software.opensuse.org/download.html?project=home:tn3w:shelf-books&package=shelf-books
+
+## What it does
+
+- **Read**: open EPUB, FB2, MOBI, AZW3, DOCX, HTML, text, PDF and CBZ, mark passages and
+  write notes.
+- **Manage**: sort, complete and correct whole collections, like a librarian. Bring yours
+  along from Calibre, Goodreads or StoryGraph.
 - **Discover**: search millions of books of [shlf.bid](https://shlf.bid), also without
   internet once the catalogue is downloaded.
 - **Sync**: keep books, notes and reading progress the same on paired devices, live and
@@ -57,15 +73,15 @@ not 0 if something went wrong. `shelf-books --help` shows the rest.
 
 One program in Rust for all systems, built to start and respond without noticeable delay.
 
-| System | Planned packages | Tested |
-|---|---|---|
-| Linux | Snap, Arch (AUR), deb, rpm, archive, each for x64 and ARM; openSUSE, Fedora, Debian and Ubuntu repositories | By us and on GitHub |
-| Windows | Installer and portable program | By us and on GitHub |
-| macOS | Disk image | No, we have no Mac |
+| System | Tested |
+|---|---|
+| Linux | By us and on GitHub |
+| Windows | On GitHub |
+| macOS | No, we have no Mac, so there is no package |
 
 ## Contributing
 
-Ideas are most useful now: tell us in the
+Tell us in the
 [discussions](https://github.com/shelf-books/desktop/discussions) what you need from a book
 app on your computer. Bugs go to the
 [issues](https://github.com/shelf-books/desktop/issues), and

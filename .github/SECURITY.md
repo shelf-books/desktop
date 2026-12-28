@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-There is no release yet. Until then, only the latest `main` is supported.
+The newest release and the latest `main` are supported.
 
 ## Reporting a vulnerability
 
@@ -10,7 +10,7 @@ Report privately through [GitHub Security
 Advisories](https://github.com/shelf-books/desktop/security/advisories/new). Please do not
 open a public issue.
 
-Include the commit, your system, steps to reproduce and the impact you see. Expect a first
+Include the version or commit, your system, steps to reproduce and the impact you see. Expect a first
 reply within seven days and a fix or a plan before any public disclosure.
 
 ## Rules for the app
@@ -29,8 +29,7 @@ CodeQL and Semgrep check every change, and Dependabot reports vulnerable depende
 
 ## Verify a release
 
-There is no release yet. Each one will be built by GitHub from a signed tag that nobody can
-move, published only after a maintainer approved it, and cannot be changed afterwards. Check
+GitHub builds each release from a signed tag that nobody can move. It is published only after a maintainer approved it, and cannot be changed afterwards. Check
 that a file comes from there with the [GitHub CLI](https://cli.github.com):
 
 ```sh

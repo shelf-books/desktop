@@ -7,6 +7,11 @@ fn main() {
         .set_icon("../../packaging/shelf.ico")
         .set("ProductName", "Shelf")
         .set("FileDescription", "Shelf")
+        .set("CompanyName", "The Shelf contributors")
+        .set(
+            "LegalCopyright",
+            "Copyright the Shelf contributors, MIT license",
+        )
         .compile()
         .expect("our own icon is valid");
 }
