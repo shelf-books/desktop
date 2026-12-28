@@ -1,6 +1,6 @@
 # Contributing
 
-The app is being planned, so ideas help most right now.
+The app is in development, so ideas help most right now.
 
 | You want to | Go to |
 |---|---|

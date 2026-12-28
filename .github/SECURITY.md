@@ -44,6 +44,7 @@ The Windows installer has no certificate of its own yet, so Windows warns about 
 
 - When a book is added, Shelf looks up its ISBN or its title and author on shlf.bid, and later
   the cover if the file has none. So shlf.bid could see which address asks for which books.
+  On the command line, `import --offline` leaves out the first, but not the covers in the app.
 - The folder that a computer shares with Shelf for Android is not encrypted. Whoever can read
   it sees books, notes and reading days. Names of people you lend to are only in it if the
   phone wrote them.

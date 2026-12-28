@@ -5,6 +5,7 @@
 //! than the one of the window.
 
 mod catalogue;
+mod check;
 mod files;
 mod folder;
 mod import;

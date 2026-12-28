@@ -28,6 +28,7 @@ macro_rules! icon {
 }
 
 mod books;
+mod command;
 mod covers;
 mod details;
 mod field;
@@ -46,26 +47,35 @@ use gpui::{
 };
 use library_view::LibraryView;
 use measure::Measurement;
-use std::{env, path::Path, time::Instant};
+use std::{env, path::Path, process::ExitCode, time::Instant};
 
-fn main() -> Result<()> {
+fn main() -> Result<ExitCode> {
     let started = Instant::now();
     keep_memory_small();
 
-    let arguments: Vec<_> = env::args().skip(1).collect();
-    let arguments: Vec<_> = arguments.iter().map(String::as_str).collect();
-    match arguments[..] {
-        ["--measure"] => measure::with_invented_books(),
-        ["--measure", folder] => {
-            let folders = Folders::inside(Path::new(folder));
-            show(folders, Some(Measurement::new(started)));
-            Ok(())
-        }
-        _ => {
-            show(Folders::of_system()?, None);
-            Ok(())
-        }
+    let arguments: Vec<_> = env::args_os().skip(1).collect();
+    let words: Vec<_> = arguments.iter().map(|it| it.to_string_lossy()).collect();
+    let words: Vec<_> = words.iter().map(|it| it.as_ref()).collect();
+    if !words.is_empty() {
+        command::attach_console();
     }
+
+    match words[..] {
+        ["--measure"] => measure::with_invented_books()?,
+        ["--measure", _] => {
+            let folders = Folders::inside(Path::new(&arguments[1]));
+            show(folders, Some(Measurement::new(started)));
+        }
+        ["import", ..] => return command::import(&arguments[1..]),
+        ["export", _] => return command::export(Path::new(&arguments[1])),
+        ["check"] => return command::check(),
+        ["-h" | "--help"] => println!("{}", command::USAGE),
+        ["-V" | "--version"] => println!("shelf-books {}", env!("CARGO_PKG_VERSION")),
+        [] => show(Folders::of_system()?, None),
+        [_] if Path::new(&arguments[0]).exists() => show(Folders::of_system()?, None),
+        _ => return Ok(command::refuse(&format!("Unknown: {}", words.join(" ")))),
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Otherwise glibc keeps about 25 MB from loading books and covers for later.
