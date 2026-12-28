@@ -5,7 +5,7 @@ use crate::settings::Settings;
 use anyhow::{Context, Result};
 use library::{Library, device_id, new_item};
 use std::{
-    fs::{self, DirEntry},
+    fs::{self, DirEntry, File},
     io,
     path::{Path, PathBuf},
 };
@@ -14,7 +14,7 @@ use std::{
 #[derive(Clone)]
 pub struct Folders {
     /// The libraries and the key of this device, as `sync` expects them.
-    data: PathBuf,
+    pub data: PathBuf,
     /// Can be deleted at any time.
     pub cache: PathBuf,
     /// For books, unless the user chose another folder.
@@ -57,6 +57,10 @@ impl Folders {
 
     pub fn open(&self) -> Result<Library> {
         fs::create_dir_all(&self.data)?;
+        // Else two first starts at the same time could make two libraries.
+        let lock = File::create(self.data.join("lock"))?;
+        lock.lock()?;
+
         let device = device_id(&self.data)?;
         let path = match self.library()? {
             Some(path) => path,
@@ -81,6 +85,7 @@ impl Folders {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{collections::HashSet, sync::Barrier, thread};
 
     #[test]
     fn opens_the_same_library_as_the_same_device_again() {
@@ -97,5 +102,21 @@ mod tests {
         assert_eq!(device_id(&folders.data).unwrap(), device);
         let is_word = |it: char| it.is_ascii_alphanumeric() || it == '_';
         assert!(device.chars().all(is_word), "the folder sync needs this");
+    }
+
+    #[test]
+    fn first_starts_at_the_same_time_make_one_library() {
+        let folder = tempfile::tempdir().unwrap();
+        let folders = Folders::inside(folder.path());
+        let start = Barrier::new(8);
+        let open = || {
+            start.wait();
+            folders.open().unwrap().id().to_owned()
+        };
+        let ids: HashSet<_> = thread::scope(|scope| {
+            let threads = [(); 8].map(|()| scope.spawn(open));
+            threads.into_iter().map(|it| it.join().unwrap()).collect()
+        });
+        assert_eq!(ids.len(), 1);
     }
 }

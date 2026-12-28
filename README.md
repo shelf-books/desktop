@@ -21,10 +21,21 @@ A fast, native book app for Windows, Linux and macOS. No account, no ads, no tra
 
 - **Read**: open a book and start reading, without setting anything up first.
 - **Manage**: sort, complete and correct whole collections, like a librarian.
-- **Sync**: keep books and reading progress the same as in Shelf for Android.
+- **Sync**: keep books, notes and reading progress the same on paired devices, live and
+  without an account.
 
 It is designed for large screens, keyboard and mouse, and shares no code or layout with
-the Android app. Only the sync protocol will be common to both.
+the Android app. Only the [sync](crates/sync) is common to both.
+
+## Sync
+
+In the settings, "Pair a device" shows a QR code for one phone, and nothing is shared until
+you allow it. Shelf for Android gets the other side with one of its next versions.
+
+Your devices connect directly and always encrypted. To find each other they use
+[iroh](https://www.iroh.computer), the free public relays of its makers, n0, and our own,
+shlf.bid. If no direct way exists, a relay passes on the encrypted data. It sees network
+addresses, never your books. Without a paired device or an open code, none of this runs.
 
 ## Command line
 

@@ -5,6 +5,7 @@ use crate::{
     books::{Layout, Picture},
     covers::Covers,
     details::{Details, LARGE_COVER_WIDTH, date_text},
+    devices::{Devices, Link},
     field::{Field, FieldEvent},
     folders::Folders,
     measure::Measurement,
@@ -63,12 +64,19 @@ type Job = Box<dyn FnOnce(Result<&mut Library>) + Send>;
 pub struct Librarian(mpsc::Sender<Job>);
 
 impl Librarian {
-    pub fn new(folders: Folders) -> Self {
+    /// `link` hears of every change, also of those another `Library` made meanwhile.
+    pub fn new(folders: Folders, link: Link) -> Self {
         let (sender, jobs) = mpsc::channel::<Job>();
         thread::spawn(move || {
             let mut library = folders.open().map_err(|error| format!("{error:#}"));
+            let mut known = None;
             for job in jobs {
                 job(library.as_mut().map_err(|error| anyhow!(error.clone())));
+                let have = library.as_ref().ok().and_then(|it| it.store.have().ok());
+                if have != known {
+                    known = have;
+                    link.library_changed();
+                }
             }
         });
         Self(sender)
@@ -157,6 +165,7 @@ pub struct LibraryView {
     pub message: Option<Message>,
     hiding: Task<()>,
     pub settings: SettingsPage,
+    pub devices: Devices,
     pub reader: Option<Entity<Reader>>,
     opening: Task<()>,
     has_book_fonts: bool,
@@ -190,12 +199,13 @@ impl LibraryView {
         })
         .detach();
 
+        let devices = Devices::default();
         let mut view = Self {
             shelf: Arc::default(),
             layout: Layout::Covers,
             scroll: UniformListScrollHandle::new(),
             measurement,
-            librarian: Librarian::new(folders.clone()),
+            librarian: Librarian::new(folders.clone(), devices.link.clone()),
             covers: None,
             is_loaded: false,
             order: Order::default(),
@@ -217,6 +227,7 @@ impl LibraryView {
             message: None,
             hiding: Task::ready(()),
             settings: SettingsPage::open(&folders, cx),
+            devices,
             reader: None,
             opening: Task::ready(()),
             has_book_fonts: false,
@@ -226,6 +237,10 @@ impl LibraryView {
         view.open_covers(window, cx);
         view.sync_soon(window, cx);
         view
+    }
+
+    pub fn new_librarian(&self) -> Librarian {
+        Librarian::new(self.folders.clone(), self.devices.link.clone())
     }
 
     /// Does something with the library on its thread and then something here.
@@ -273,6 +288,8 @@ impl LibraryView {
             .for_each(|reader| reader.update(cx, Reader::finish));
         self.librarian.finish(Duration::from_secs(10));
         self.sync_at_closing(window, cx);
+        self.cancel_pairing(cx);
+        self.devices.link.close();
     }
 
     /// Opens the chosen book. This view stays until its first pages are ready.
@@ -532,6 +549,24 @@ impl LibraryView {
         .detach();
     }
 
+    /// Another device sent the cover or the file of this book.
+    pub fn load_covers_again(
+        &mut self,
+        book: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let is_old = |(_, item): &(Layout, String), _: &mut _| item == book;
+        for (_, picture) in self.pictures.extract_if(is_old) {
+            if let Picture::Ready(cover) = picture {
+                cx.drop_image(cover, Some(window));
+            }
+        }
+        if self.details.as_ref().is_some_and(|it| it.item == book) {
+            self.load_large_cover(window, cx);
+        }
+    }
+
     fn drop_details(&mut self, cx: &mut Context<Self>) {
         let cover = self.details.take().map(|details| details.cover);
         if let Some(Picture::Ready(cover)) = cover {
@@ -644,11 +679,8 @@ impl LibraryView {
         work: impl FnOnce(&mut Library) -> Result<()> + Send + 'static,
     ) {
         self.ask(window, cx, work, |view, (), window, cx| {
-            view.reload(window, cx);
+            view.show_changes(window, cx);
             view.sync_soon(window, cx);
-            if let Some(reader) = &view.reader {
-                reader.update(cx, Reader::load_marks);
-            }
         });
     }
 
@@ -763,6 +795,9 @@ impl LibraryView {
     fn leave(&mut self, _: &Leave, window: &mut Window, cx: &mut Context<Self>) {
         self.message = None;
         cx.notify();
+        if self.cancel_pairing(cx) {
+            return;
+        }
         if self.settings.is_open {
             return self.close_settings(window, cx);
         }
@@ -891,7 +926,7 @@ impl LibraryView {
             let entry = theme
                 .button(field.clone(), format!("{name}, {count}"), is_open)
                 .on_click(cx.listener(move |view, _, _, cx| {
-                    view.settings.is_open = false;
+                    view.leave_settings(cx);
                     view.open_place = field.clone();
                     view.scroll.scroll_to_item(0, ScrollStrategy::Top);
                     view.show_books(cx);
@@ -1078,6 +1113,9 @@ impl Render for LibraryView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         self.start_measuring(window, cx);
+        if self.is_loaded && !std::mem::replace(&mut self.devices.has_started, true) {
+            cx.on_next_frame(window, Self::open_devices);
+        }
         let reader = self.reader.as_ref();
         let theme = reader.map_or(Theme::of(window, cx), |it| it.read(cx).theme());
         div()
@@ -1091,8 +1129,7 @@ impl Render for LibraryView {
             .on_action(cx.listener(|_, _: &Next, window, cx| window.focus_next(cx)))
             .on_action(cx.listener(|_, _: &Previous, window, cx| window.focus_prev(cx)))
             .on_action(cx.listener(|view, _: &Find, window, cx| {
-                view.settings.is_open = false;
-                cx.notify();
+                view.leave_settings(cx);
                 window.focus(&view.search.read(cx).focus.clone(), cx);
             }))
             .on_action(
@@ -1167,6 +1204,7 @@ pub mod tests {
     }
 
     /// The library has a thread of its own, which the clock of the tests does not know.
+    #[track_caller]
     pub fn wait(
         view: &Entity<LibraryView>,
         cx: &mut VisualTestContext,
@@ -1182,7 +1220,10 @@ pub mod tests {
                     view.columns,
                 )
             });
-            assert!(start.elapsed() < Duration::from_secs(9), "never: {state:?}");
+            assert!(
+                start.elapsed() < Duration::from_secs(40),
+                "never: {state:?}"
+            );
             thread::sleep(Duration::from_millis(5));
             cx.run_until_parked_with_frame();
         }

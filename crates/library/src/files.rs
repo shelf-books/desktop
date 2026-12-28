@@ -142,8 +142,7 @@ impl Library {
 
     /// The book file or chosen cover with this hash, to send it to another device.
     pub fn find_file(&self, sha256: &str) -> Result<Option<PathBuf>> {
-        let is_digit = |byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
-        if sha256.len() != 64 || !sha256.bytes().all(is_digit) {
+        if !is_hash(sha256) {
             return Ok(None);
         }
 
@@ -155,6 +154,44 @@ impl Library {
             return Ok(None);
         }
         self.search(sha256)
+    }
+
+    /// The books whose chosen cover is not in the `picture_folder`, with its hash.
+    pub fn missing_pictures(&self) -> Result<Vec<(String, String)>> {
+        let removed = self.removed()?;
+        let mut pictures = self.texts("cover")?;
+        pictures.retain(|book, hash| {
+            is_hash(hash) && !removed.contains(book) && !self.covers.join(hash).exists()
+        });
+        Ok(pictures.into_iter().collect())
+    }
+
+    /// The books whose file was never on this computer, with its hash. A file that was
+    /// deleted here is not one of them, so it does not come back.
+    pub fn missing_files(&self) -> Result<Vec<(String, String)>> {
+        let (removed, same) = (self.removed()?, self.same()?);
+        let mut files = self.texts("file")?;
+        files.retain(|book, hash| {
+            is_hash(hash) && !removed.contains(book) && !same.contains_key(book)
+        });
+
+        let missing = self.never_here(files.into_iter().collect())?;
+        if missing.is_empty() {
+            return Ok(missing);
+        }
+        self.scan()?;
+        self.never_here(missing)
+    }
+
+    fn never_here(&self, files: Vec<(String, String)>) -> Result<Vec<(String, String)>> {
+        let mut statement = self.files.prepare("SELECT 1 FROM files WHERE hash = ?")?;
+        let mut missing = Vec::new();
+        for (book, hash) in files {
+            if !statement.exists([&hash])? {
+                missing.push((book, hash));
+            }
+        }
+        Ok(missing)
     }
 
     /// Moves the file of a book, which came from another device to `path`, into the
@@ -462,6 +499,12 @@ pub(crate) fn read(path: &Path, limit: u64) -> Result<Vec<u8>> {
 
 pub(crate) fn sha256(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
+}
+
+/// Hashes come from other devices and become names of files.
+fn is_hash(text: &str) -> bool {
+    let is_digit = |byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
+    text.len() == 64 && text.bytes().all(is_digit)
 }
 
 pub(crate) fn text<'a>(book: &'a Fields, name: &str) -> Option<&'a str> {

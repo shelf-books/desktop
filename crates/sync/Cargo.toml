@@ -7,6 +7,10 @@ repository.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+# For tests of the apps: devices of one process find each other without any network.
+test-support = []
+
 [dependencies]
 anyhow = "1.0"
 argon2 = { version = "0.6", default-features = false, features = ["alloc"] }

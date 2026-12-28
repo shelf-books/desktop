@@ -116,6 +116,15 @@ impl Store {
             .collect()
     }
 
+    pub fn is_from_another_device(&self, item: &str, field: &str) -> Result<bool> {
+        Ok(self
+            .connection
+            .prepare_cached(
+                "SELECT 1 FROM fields WHERE item = ? AND field = ? AND device <> ?",
+            )?
+            .exists([item, field, &self.device])?)
+    }
+
     /// Item, name and value of all fields whose name starts with the prefix.
     pub fn fields(&self, prefix: &str) -> Result<Vec<(String, String, Value)>> {
         self.connection

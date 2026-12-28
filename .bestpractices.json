@@ -222,7 +222,7 @@
   "interfaces_current_status": "Met",
   "interfaces_current_justification": "The compiler reports deprecated functions, and warnings fail CI. The one exception has its reason next to it: https://github.com/shelf-books/desktop/blob/main/crates/library/src/catalogue.rs",
   "implement_secure_design_status": "Met",
-  "implement_secure_design_justification": "The rules are in the security policy, and code follows them, such as HTTPS only and paths that stay in the folder: https://github.com/shelf-books/desktop/blob/main/.github/SECURITY.md#rules-for-the-app",
+  "implement_secure_design_justification": "The rules are in the security policy, and code follows them, such as encrypted connections only and paths that stay in the folder: https://github.com/shelf-books/desktop/blob/main/.github/SECURITY.md#rules-for-the-app",
   "signed_releases_status": "N/A",
   "signed_releases_justification": "There is no release yet: https://github.com/shelf-books/desktop/blob/main/.github/SECURITY.md#verify-a-release",
   "version_tags_signed_status": "Unmet",
