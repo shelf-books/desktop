@@ -3,6 +3,7 @@
 
 //! An open book: its pages, table of contents, highlights and bookmarks.
 
+mod page_view;
 mod view;
 
 use crate::{
@@ -11,14 +12,14 @@ use crate::{
     field::{Field, FieldEvent},
     library_view::{Find, Leave, Librarian},
     pages::{
-        Content, Look, PageStyle, Pages, Piece, SPACINGS, Spot, TYPEFACES, TextBook,
-        Typesetter, WIDTHS,
+        Content, Look, PageStyle, Pages, Piece, SPACINGS, Spot, TYPEFACES, Typesetter,
+        WIDTHS, text_of,
     },
     texts::TEXTS,
     theme::{Colors, SERIF, Theme, icon, shadow},
 };
 use anyhow::{Context as _, Result};
-use formats::{Block, Place, Position, Section, Style, Text};
+use formats::{Block, Book, PagePosition, Place, Position, Section, Style, Text};
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, ClipboardKind, Context, CursorStyle, Div,
     Entity, EventEmitter, FocusHandle, Hsla, KeyBinding, KeyDownEvent, MouseButton,
@@ -28,7 +29,9 @@ use gpui::{
 };
 use jiff::Timestamp;
 use library::{Change, Library, new_item};
+use page_view::PageView;
 use regex::{Regex, RegexBuilder};
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::{
     collections::HashMap, fs, ops::Range, path::PathBuf, sync::Arc, time::Duration,
@@ -42,9 +45,14 @@ const MARGIN: f32 = 56.0;
 const GUTTER: f32 = 72.0;
 /// A page beside another one is at least this many `em` wide.
 const NARROWEST: f32 = 23.0;
+/// Pages of a PDF or comic are beside each other if that leaves them this large.
+const SMALLEST: f32 = 0.75;
+const PAGE_GUTTER: f32 = 4.0;
 /// The part of the window at each side that turns the page.
 const SIDE: f32 = 0.15;
 const WHEEL_STEP: f32 = 40.0;
+const WHEEL_PER_ZOOM: f32 = 300.0;
+const ZOOM_STEP: f32 = 1.25;
 const SAVED_AFTER: Duration = Duration::from_secs(1);
 const CONTROLS_SHOWN: Duration = Duration::from_secs(3);
 const MOST_FOUND: usize = 300;
@@ -60,7 +68,9 @@ const MARK_COLORS: [(&str, u32); 4] = [
 
 actions!(
     reader,
-    [Contents, Marks, Bookmark, Larger, Smaller, GoBack, CopyText]
+    [
+        Contents, Marks, Bookmark, Larger, Smaller, WholePage, GoBack, CopyText
+    ]
 );
 
 pub fn bind_keys(cx: &mut App) {
@@ -72,6 +82,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(secondary!("+"), Larger, within),
         KeyBinding::new(secondary!("="), Larger, within),
         KeyBinding::new(secondary!("-"), Smaller, within),
+        KeyBinding::new(secondary!("0"), WholePage, within),
         KeyBinding::new(secondary!("c"), CopyText, Some("Pages")),
         KeyBinding::new("alt-left", GoBack, within),
         KeyBinding::new("backspace", GoBack, Some("Pages")),
@@ -90,7 +101,7 @@ pub struct Request {
     pub item: String,
     pub title: String,
     pub file: PathBuf,
-    position: Option<Position>,
+    position: Value,
 }
 
 /// A book with its first pages.
@@ -173,6 +184,8 @@ pub struct Reader {
     found: Vec<Found>,
     note: Entity<Field>,
     pictures: HashMap<String, (Size<Pixels>, Picture)>,
+    /// Only used for PDFs and comics.
+    page_view: PageView,
     pub focus: FocusHandle,
     are_controls_shown: bool,
     scrolled: f32,
@@ -200,23 +213,20 @@ impl Request {
         Ok(Some(Request {
             title: title.unwrap_or_default().into(),
             file,
-            // That of a PDF or comic is another one.
-            position: serde_json::from_value(position).ok(),
+            position,
             item,
         }))
     }
 
     /// Reads the book and lays out its first pages. Takes too long for the window.
-    pub fn open(
-        &self,
-        typesetter: impl FnOnce(TextBook) -> Typesetter,
-    ) -> Result<Opened> {
+    pub fn open(&self, typesetter: impl FnOnce(Book) -> Typesetter) -> Result<Opened> {
         let name = self.file.file_name().unwrap_or_default().to_string_lossy();
         let book = formats::open(fs::read(&self.file)?, &name)?;
-        let typesetter = typesetter(TextBook::new(book)?);
-        let text = &typesetter.book.text;
-        let place = self.position.as_ref().map(|it| find(text, it));
-        let mut place = place.unwrap_or_default();
+        let typesetter = typesetter(Book {
+            cover: None,
+            ..book
+        });
+        let mut place = find_place(&typesetter.book, &self.position).unwrap_or_default();
 
         let pages = typesetter.next(place.section);
         let pages = pages.or_else(|| typesetter.previous(place.section));
@@ -225,7 +235,7 @@ impl Request {
             place = pages.place(0);
         }
         Ok(Opened {
-            chapters: sections_of_chapters(text),
+            chapters: text_of(&typesetter.book).map_or(Vec::new(), sections_of_chapters),
             typesetter,
             pages,
             place,
@@ -243,6 +253,31 @@ fn sections_of_chapters(text: &Text) -> Vec<Option<usize>> {
         text.sections.iter().position(|it| it.path == path)
     };
     text.contents.iter().map(section_of).collect()
+}
+
+/// Where a position of any kind is. A page of a PDF or comic is a block.
+fn find_place(book: &Book, position: &Value) -> Option<Place> {
+    match &book.content {
+        formats::Content::Text(text) => {
+            Some(find(text, &Position::deserialize(position).ok()?))
+        }
+        formats::Content::Pages(pages) => Some(Place {
+            block: pages.find(&PagePosition::deserialize(position).ok()?),
+            ..Place::default()
+        }),
+    }
+}
+
+fn position(book: &Book, section: &Section, (block, byte): Spot) -> Value {
+    match &book.content {
+        formats::Content::Text(text) => json!(text.position(section, block, byte)),
+        formats::Content::Pages(pages) => json!(pages.position(block)),
+    }
+}
+
+/// Without blocks for a PDF or comic.
+fn section_of(book: &Book, number: usize) -> Result<Section> {
+    text_of(book).map_or(Ok(Section::default()), |text| text.section(number))
 }
 
 /// Where a position is. Android often knows only the share of the book before it.
@@ -283,18 +318,33 @@ fn find(text: &Text, position: &Position) -> Place {
 
 impl PageStyle {
     /// As many pages as fit well into a window, at most two.
-    pub fn new(window: Size<Pixels>, look: Look, theme: Theme) -> PageStyle {
+    pub fn new(
+        window: Size<Pixels>,
+        look: Look,
+        theme: Theme,
+        shape: Option<f32>,
+    ) -> PageStyle {
         let [width, height] = [window.width, window.height].map(f32::from);
+        let height = (height - HEAD - FOOT).max(100.0);
+        let (gutter, narrowest, widest) = match shape {
+            Some(shape) => (PAGE_GUTTER, SMALLEST * shape * height, f32::INFINITY),
+            None => (
+                GUTTER,
+                NARROWEST * look.size,
+                WIDTHS[look.width] * look.size,
+            ),
+        };
         let free = width - 2.0 * MARGIN;
-        let half = (free - GUTTER) / 2.0;
-        let is_double = half >= NARROWEST * look.size;
+        let half = (free - gutter) / 2.0;
+        let is_double = half >= narrowest;
         let free = if is_double { half } else { free };
-        let page_width = free.min(WIDTHS[look.width] * look.size).floor();
         PageStyle {
             look,
             theme,
-            page: size(px(page_width), px((height - HEAD - FOOT).max(100.0))),
+            page: size(px(free.min(widest).floor()), px(height)),
             columns: if is_double { 2 } else { 1 },
+            gutter: px(gutter),
+            shape,
         }
     }
 }
@@ -309,9 +359,18 @@ impl Pages {
         }
     }
 
-    /// The first of the pages that are beside each other.
+    /// The pages that are beside each other, also this one. The cover of a PDF or comic
+    /// is alone, as in a printed book.
+    fn beside(&self, page: usize) -> Range<usize> {
+        let columns = self.style.columns;
+        let missing = self.style.shape.map_or(0, |_| columns - 1);
+        let start = (page + missing) / columns * columns;
+        let end = (start + columns - missing).min(self.pages.len());
+        start.saturating_sub(missing)..end
+    }
+
     fn first_of(&self, page: usize) -> usize {
-        page - page % self.style.columns
+        self.beside(page).start
     }
 
     fn text(&self, range: &Range<Spot>) -> String {
@@ -382,14 +441,13 @@ impl Selection {
 impl Mark {
     /// Finds the place of a mark. Highlights from Android have no `end`, so for all of
     /// them it is as far away as their text is long.
-    fn new(text: &Text, item: String, fields: &Map<String, Value>) -> Option<Mark> {
+    fn new(book: &Book, item: String, fields: &Map<String, Value>) -> Option<Mark> {
         let is_bookmark = item.starts_with("bookmark:");
         let get = |name| fields.get(name).and_then(Value::as_str).unwrap_or_default();
         let position = if is_bookmark { "position" } else { "start" };
-        let position = serde_json::from_value(fields.get(position)?.clone()).ok()?;
-        let place = find(text, &position);
+        let place = find_place(book, fields.get(position)?)?;
         let shown = get(if is_bookmark { "excerpt" } else { "text" });
-        let section = text.section(place.section).ok()?;
+        let section = section_of(book, place.section).ok()?;
         let color = MARK_COLORS
             .iter()
             .position(|(name, _)| *name == get("color"));
@@ -434,27 +492,49 @@ fn excerpt(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn find_text(section: &Section, wanted: &Regex) -> Vec<Found> {
-    let blocks = section.blocks.iter().enumerate();
-    let found = blocks.flat_map(|(block, Block { text, .. })| {
-        wanted.find_iter(text).map(move |found| {
-            let before = text[..found.start()].char_indices().rev().take(24).last();
-            let start = before.map_or(found.start(), |(start, _)| start);
-            // Not in the middle of a word.
-            let cut = text[start..found.start()].find(' ').filter(|_| start > 0);
-            let cut = cut.map_or(0, |space| space + 1);
-            Found {
-                place: Place {
-                    section: section.number,
+/// Searches a section, or a page of a PDF.
+fn find_in(book: &Book, number: usize, wanted: &Regex) -> Result<Vec<Found>> {
+    match &book.content {
+        formats::Content::Text(text) => {
+            let blocks = text.section(number)?.blocks.into_iter().enumerate();
+            let found = blocks.flat_map(|(block, it)| {
+                let start = Place {
+                    section: number,
                     block,
-                    byte: found.start(),
-                },
-                end: found.end(),
-                before: text[start + cut..found.start()].into(),
-                text: found.as_str().into(),
-                after: text[found.end()..].chars().take(EXCERPT).collect(),
-            }
-        })
+                    byte: 0,
+                };
+                find_text(&it.text, start, wanted)
+            });
+            Ok(found.take(MOST_FOUND).collect())
+        }
+        formats::Content::Pages(pages) => {
+            let text = pages.text(number)?.replace('\n', " ");
+            let start = Place {
+                block: number,
+                ..Place::default()
+            };
+            Ok(find_text(&text, start, wanted))
+        }
+    }
+}
+
+fn find_text(text: &str, start: Place, wanted: &Regex) -> Vec<Found> {
+    let found = wanted.find_iter(text).map(|found| {
+        let before = text[..found.start()].char_indices().rev().take(24).last();
+        let first = before.map_or(found.start(), |(first, _)| first);
+        // Not in the middle of a word.
+        let cut = text[first..found.start()].find(' ').filter(|_| first > 0);
+        let cut = cut.map_or(0, |space| space + 1);
+        Found {
+            place: Place {
+                byte: found.start(),
+                ..start
+            },
+            end: found.end(),
+            before: text[first + cut..found.start()].into(),
+            text: found.as_str().into(),
+            after: text[found.end()..].chars().take(EXCERPT).collect(),
+        }
     });
     found.take(MOST_FOUND).collect()
 }
@@ -474,12 +554,12 @@ fn starts_in(
     starts.collect()
 }
 
-fn is_right_to_left(book: &TextBook) -> bool {
+fn is_right_to_left(book: &Book) -> bool {
     let language = book.language.get(..2).unwrap_or_default().to_lowercase();
     match language.as_str() {
         "ar" | "fa" | "he" | "ur" | "yi" => true,
         // Only right if their lines run from top to bottom, but here they do not.
-        "ja" | "zh" | "ko" => false,
+        "ja" | "zh" | "ko" if text_of(book).is_some() => false,
         _ => book.right_to_left,
     }
 }
@@ -548,6 +628,7 @@ impl Reader {
             found: Vec::new(),
             note,
             pictures: HashMap::new(),
+            page_view: PageView::default(),
             focus: cx.focus_handle().tab_stop(true),
             are_controls_shown: true,
             scrolled: 0.0,
@@ -579,7 +660,7 @@ impl Reader {
         area.width -= self.panel_width();
         let look = self.typesetter.style.look;
         let theme = look.colors.map_or(Theme::of(window, cx), Colors::theme);
-        let style = PageStyle::new(area, look, theme);
+        let style = PageStyle::new(area, look, theme, self.typesetter.style.shape);
         if style != self.typesetter.style {
             self.typesetter.style = style;
             self.lay_out_again(cx);
@@ -597,9 +678,14 @@ impl Reader {
         self.ask(cx, save, |_, (), _| ());
     }
 
-    fn resize(&mut self, step: f32, window: &mut Window, cx: &mut Context<Self>) {
+    fn enlarge(&mut self, is_larger: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if text_of(&self.typesetter.book).is_none() {
+            let middle = self.view(window).center();
+            let step = if is_larger { 1 } else { -1 };
+            return self.zoom(ZOOM_STEP.powi(step), middle, window, cx);
+        }
         let look = self.typesetter.style.look;
-        let size = look.size + step;
+        let size = look.size + if is_larger { 1.0 } else { -1.0 };
         self.change_look(Look { size, ..look }, window, cx);
     }
 
@@ -638,11 +724,11 @@ impl Reader {
     fn jump(
         &mut self,
         cx: &mut Context<Self>,
-        find: impl FnOnce(&Text) -> Option<Place> + Send + 'static,
+        find: impl FnOnce(&Book) -> Option<Place> + Send + 'static,
     ) {
         self.hit = None;
         self.load(cx, true, |typesetter| {
-            let place = find(&typesetter.book.text)?;
+            let place = find(&typesetter.book)?;
             Some((place, typesetter.next(place.section)?))
         });
     }
@@ -704,7 +790,9 @@ impl Reader {
         let (book, chapters) = (self.typesetter.book.clone(), self.chapters.clone());
         self.starts = None;
         self.locating = cx.spawn(async move |reader, cx| {
-            let find = async move { starts_in(&book.text, &chapters, number) };
+            let find = async move {
+                text_of(&book).map_or(Vec::new(), |it| starts_in(it, &chapters, number))
+            };
             let starts = cx.background_spawn(find).await;
             let keep = |reader: &mut Reader, cx: &mut Context<Reader>| {
                 reader.starts = Some(starts);
@@ -716,12 +804,12 @@ impl Reader {
 
     fn turn(&mut self, is_forward: bool, cx: &mut Context<Self>) {
         self.close_selection(cx);
-        let columns = self.pages.style.columns;
+        let view = self.pages_in_view();
         let number = self.pages.section.number;
-        if is_forward && self.page + columns < self.pages.pages.len() {
-            self.page += columns;
-        } else if !is_forward && self.page >= columns {
-            self.page -= columns;
+        if is_forward && view.end < self.pages.pages.len() {
+            self.page = view.end;
+        } else if !is_forward && view.start > 0 {
+            self.page = self.pages.first_of(view.start - 1);
         } else if is_forward {
             let Some(next) = self.next.take() else {
                 return self.load(cx, false, move |typesetter| {
@@ -746,8 +834,9 @@ impl Reader {
         }
 
         if is_forward {
-            self.turned += columns as u32;
+            self.turned += view.len() as u32;
         }
+        self.show_edge(is_forward);
         self.turned_to(self.page, cx);
     }
 
@@ -779,9 +868,9 @@ impl Reader {
         let turned = std::mem::take(&mut self.turned);
         let book = self.typesetter.book.clone();
         let save = move |library: &mut Library| {
-            let section = book.text.section(place.section)?;
-            let position = book.text.position(&section, place.block, place.byte);
-            library.read_to(&item, json!(position), turned)
+            let section = section_of(&book, place.section)?;
+            let position = position(&book, &section, (place.block, place.byte));
+            library.read_to(&item, position, turned)
         };
         self.ask(cx, save, |_, (), _| ());
     }
@@ -790,6 +879,12 @@ impl Reader {
     pub fn finish(&mut self, cx: &mut Context<Self>) {
         self.save_note(cx);
         self.save(cx);
+        let pictures = self.pictures.drain().map(|(_, (_, picture))| picture);
+        for picture in pictures.chain(self.page_view.take_pictures()) {
+            if let Picture::Ready(picture) = picture {
+                cx.drop_image(picture, None);
+            }
+        }
     }
 
     /// Does something on the thread of the library and then something here.
@@ -824,9 +919,8 @@ impl Reader {
             reader.marking = cx.spawn(async move |reader, cx| {
                 let find = async move {
                     let marks = marks.into_iter();
-                    let marks = marks.filter_map(|(item, fields)| {
-                        Mark::new(&book.text, item, &fields)
-                    });
+                    let marks = marks
+                        .filter_map(|(item, fields)| Mark::new(&book, item, &fields));
                     marks.collect()
                 };
                 let marks = cx.background_spawn(find).await;
@@ -878,8 +972,7 @@ impl Reader {
         let text = if is_bookmark { excerpt(&text) } else { text };
 
         let (book, pages) = (self.typesetter.book.clone(), self.pages.clone());
-        let position =
-            |(block, byte): Spot| json!(book.text.position(&pages.section, block, byte));
+        let position = |spot| position(&book, &pages.section, spot);
         let set = match is_bookmark {
             true => json!({
                 "book": self.item,
@@ -1063,16 +1156,16 @@ impl Reader {
         if is_outside.iter().any(|scheme| target.starts_with(scheme)) {
             return cx.open_url(&target);
         }
-        self.jump(cx, move |text| text.follow(&target));
+        self.jump(cx, move |book| text_of(book)?.follow(&target));
     }
 
     /// The bookmark on the pages in view.
     fn bookmark(&self) -> Option<&Mark> {
-        let end = self.page + self.pages.style.columns;
+        let view = self.pages_in_view();
         self.marks.iter().find(|mark| {
             mark.is_bookmark
                 && mark.place.section == self.pages.section.number
-                && (self.page..end).contains(&self.pages.page_of(mark.start()))
+                && view.contains(&self.pages.page_of(mark.start()))
         })
     }
 
@@ -1104,13 +1197,15 @@ impl Reader {
             let Some(wanted) = wanted else {
                 return;
             };
-            // One section after the other, so another search ends this one.
-            for number in 0..book.text.sections.len() {
+            // One section or page after the other, so another search ends this one.
+            let count = match &book.content {
+                formats::Content::Text(text) => text.sections.len(),
+                formats::Content::Pages(pages) => pages.count(),
+            };
+            for number in 0..count {
                 let (book, wanted) = (book.clone(), wanted.clone());
-                let work = async move {
-                    let section = book.text.section(number);
-                    section.map_or(Vec::new(), |it| find_text(&it, &wanted))
-                };
+                let work =
+                    async move { find_in(&book, number, &wanted).unwrap_or_default() };
                 let found = cx.background_spawn(work).await;
                 let is_full = reader.update(cx, |reader, cx| {
                     if !found.is_empty() {
@@ -1132,6 +1227,9 @@ impl Reader {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if panel.is_some_and(|panel| !self.has(panel)) {
+            return;
+        }
         self.is_look_open = false;
         self.panel = panel.filter(|_| self.panel != panel);
         let focus = match self.panel {
@@ -1141,6 +1239,14 @@ impl Reader {
         window.focus(&focus.clone(), cx);
         self.restyle(window, cx);
         cx.notify();
+    }
+
+    fn has(&self, panel: Panel) -> bool {
+        match (&self.typesetter.book.content, panel) {
+            (formats::Content::Pages(_), Panel::Contents) => false,
+            (formats::Content::Pages(pages), Panel::Search) => pages.has_text(),
+            _ => true,
+        }
     }
 
     fn leave(&mut self, _: &Leave, window: &mut Window, cx: &mut Context<Self>) {
@@ -1187,6 +1293,9 @@ impl Reader {
         cx.stop_propagation();
         if is_arrow && (modifiers.shift || modifiers.control) {
             return self.move_selection(key, modifiers.shift, cx);
+        }
+        if is_arrow && self.move_by_key(key, window, cx) {
+            return;
         }
         let is_left_forward = is_right_to_left(&self.typesetter.book);
         match key {
@@ -1235,24 +1344,29 @@ impl Reader {
         let PageStyle {
             page: size,
             columns,
+            gutter,
+            shape,
             ..
         } = self.pages.style;
         let panel = self.panel_width();
         let free = window.viewport_size().width - panel;
         // A single page of a title or a picture is in the middle.
-        let is_alone = self.pages.pages.len() == 1;
+        let count = match shape {
+            Some(_) => self.pages_in_view().len(),
+            None => self.pages.pages.len(),
+        };
+        let is_alone = count == 1;
         let columns = if is_alone { 1 } else { columns };
-        let width = size.width * columns + px(GUTTER) * (columns - 1);
+        let width = size.width * columns + gutter * (columns - 1);
         let mut place = (page - self.page).min(columns - 1);
         if is_right_to_left(&self.typesetter.book) {
             place = columns - 1 - place;
         }
-        panel + (free - width) / 2.0 + (size.width + px(GUTTER)) * place
+        panel + (free - width) / 2.0 + (size.width + gutter) * place
     }
 
     fn pages_in_view(&self) -> Range<usize> {
-        let end = self.page + self.pages.style.columns;
-        self.page..end.min(self.pages.pages.len())
+        self.pages.beside(self.page)
     }
 
     /// The nearest text and whether the point is on it.
@@ -1303,6 +1417,9 @@ impl Reader {
         cx: &mut Context<Self>,
     ) {
         self.show_controls(cx);
+        if self.page_view.is_enlarged() {
+            return self.drag(event, window, cx);
+        }
         if !event.dragging() {
             if let Some(selection) = &mut self.selection {
                 selection.is_dragged = false;
@@ -1335,6 +1452,7 @@ impl Reader {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.page_view.grabbed = None;
         let pressed = self.pressed.take();
         if let Some(mut selection) = self.selection.take() {
             selection.is_dragged = false;
@@ -1380,6 +1498,13 @@ impl Reader {
         cx: &mut Context<Self>,
     ) {
         let delta = event.delta.pixel_delta(px(20.0), window.viewport_size());
+        if text_of(&self.typesetter.book).is_none() && event.modifiers.secondary(cx) {
+            let factor = (f32::from(delta.y) / WHEEL_PER_ZOOM).exp();
+            return self.zoom(factor, event.position, window, cx);
+        }
+        if self.move_by(delta, window, cx) {
+            return;
+        }
         let delta = f32::from(delta.y) + f32::from(delta.x);
         // The other way counts from the start.
         if delta * self.scrolled < 0.0 {
@@ -1413,13 +1538,12 @@ impl Reader {
         })
     }
 
+    fn contents_of_book(&self) -> &[formats::Chapter] {
+        text_of(&self.typesetter.book).map_or(&[], |text| &text.contents)
+    }
+
     fn chapter(&self, spot: Spot) -> Option<&str> {
-        let chapter = self
-            .typesetter
-            .book
-            .text
-            .contents
-            .get(self.chapter_number(spot)?);
+        let chapter = self.contents_of_book().get(self.chapter_number(spot)?);
         chapter.map(|chapter| chapter.title.as_str())
     }
 
@@ -1459,7 +1583,8 @@ impl Reader {
                 let load = async move {
                     let pixels =
                         size.map(|side| (f32::from(side) * scale).round() as i32);
-                    let bytes = book.text.image(&file)?;
+                    let text = text_of(&book).context("Only text has pictures")?;
+                    let bytes = text.image(&file)?;
                     covers::picture(&bytes, pixels.map(Into::into), &svg)
                 };
                 let picture = cx.background_spawn(load).await;
@@ -1482,10 +1607,16 @@ impl Reader {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{folders::Folders, theme::load_book_fonts};
-    use gpui::{TestAppContext, VisualTestContext};
-    use std::{thread, time::Instant};
+    use crate::{folders::Folders, pages::shape, theme::load_book_fonts};
+    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+    use image::{ImageFormat, RgbImage};
+    use std::{
+        io::{Cursor, Write},
+        thread,
+        time::Instant,
+    };
     use tempfile::TempDir;
+    use zip::{ZipWriter, write::SimpleFileOptions};
 
     const PARAGRAPHS: usize = 400;
 
@@ -1499,11 +1630,22 @@ mod tests {
         marks: &[Value],
         cx: &mut TestAppContext,
     ) -> (TempDir, Entity<Reader>, VisualTestContext) {
+        let story: Vec<_> = (0..PARAGRAPHS).map(paragraph).collect();
+        let story = story.join("\n\n").into_bytes();
+        open_file("story.txt", &story, position, marks, cx)
+    }
+
+    fn open_file(
+        name: &str,
+        bytes: &[u8],
+        position: Value,
+        marks: &[Value],
+        cx: &mut TestAppContext,
+    ) -> (TempDir, Entity<Reader>, VisualTestContext) {
         let folder = tempfile::tempdir().unwrap();
         let folders = Folders::inside(folder.path());
-        let file = folder.path().join("story.txt");
-        let story: Vec<_> = (0..PARAGRAPHS).map(paragraph).collect();
-        fs::write(&file, story.join("\n\n")).unwrap();
+        let file = folder.path().join(name);
+        fs::write(&file, bytes).unwrap();
         let mut library = folders.open().unwrap();
         let added = library.add(&[file], &|_, _, _| None).unwrap().remove(0);
         let item = added.unwrap();
@@ -1522,6 +1664,7 @@ mod tests {
         let request = Request::new(&library, item).unwrap().unwrap();
         drop(library);
 
+        cx.update(crate::library_view::bind_keys);
         cx.update(bind_keys);
         cx.executor().allow_parking();
         let (reader, cx) = cx.add_window_view(|window, cx| {
@@ -1529,10 +1672,10 @@ mod tests {
             load_book_fonts(&text_system);
             let (theme, look) = (Theme::of(window, cx), Look::default());
             let opened = request.open(|book| Typesetter {
+                style: PageStyle::new(window.viewport_size(), look, theme, shape(&book)),
                 book: Arc::new(book),
                 text_system,
                 svg: cx.svg_renderer(),
-                style: PageStyle::new(window.viewport_size(), look, theme),
             });
             let librarian = Librarian::new(folders.clone());
             let look_file = folders.look();
@@ -1542,6 +1685,7 @@ mod tests {
         (folder, reader, cx.clone())
     }
 
+    #[track_caller]
     fn wait(
         reader: &Entity<Reader>,
         cx: &mut VisualTestContext,
@@ -1551,7 +1695,7 @@ mod tests {
         while !reader.read_with(cx, |reader, _| is_done(reader)) {
             assert!(start.elapsed() < Duration::from_secs(9), "never happened");
             thread::sleep(Duration::from_millis(5));
-            cx.run_until_parked();
+            cx.run_until_parked_with_frame();
         }
     }
 
@@ -1565,8 +1709,8 @@ mod tests {
         let story = "<p>Once upon a time.</p>".repeat(4000);
         let chapters = ["One", "Two", "Three"].map(|it| format!("<h1>{it}</h1>{story}"));
         let book = formats::open(chapters.concat().into(), "story.html").unwrap();
-        let text = TextBook::new(book).unwrap().text;
-        let sections = sections_of_chapters(&text);
+        let text = text_of(&book).unwrap();
+        let sections = sections_of_chapters(text);
         assert_eq!(sections.len(), 3);
         for (section, title) in sections.iter().zip(["One", "Two", "Three"]) {
             let blocks = text.section(section.unwrap()).unwrap().blocks;
@@ -1643,5 +1787,170 @@ mod tests {
             reader.ask(cx, Library::undo, |reader, _, cx| reader.load_marks(cx));
         });
         wait(&reader, cx, |reader| reader.bookmark().is_some());
+    }
+    /// A PDF whose pages are 300 by 400 points and say which one they are.
+    fn pdf(count: usize) -> Vec<u8> {
+        let numbers = (0..count).map(|page| 4 + 2 * page);
+        let pages: String = numbers.map(|number| format!("{number} 0 R ")).collect();
+        let mut objects = vec![
+            "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
+            format!("<</Type/Pages/Count {count}/Kids[{pages}]>>"),
+            "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>".to_owned(),
+        ];
+        for page in 0..count {
+            let text = format!("BT /F 20 Tf 40 300 Td (This is leaf {page}.) Tj ET");
+            objects.push(format!(
+                "<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 400]/Contents {} 0 R
+                /Resources<</Font<</F 3 0 R>>>>>>",
+                5 + 2 * page
+            ));
+            objects.push(format!(
+                "<</Length {}>>stream\n{text}\nendstream",
+                text.len()
+            ));
+        }
+
+        let mut file = "%PDF-1.7\n".to_owned();
+        let mut table = String::new();
+        for (index, object) in objects.iter().enumerate() {
+            table += &format!("{:010} 00000 n \n", file.len());
+            file += &format!("{} 0 obj\n{object}\nendobj\n", index + 1);
+        }
+        let (start, count) = (file.len(), objects.len() + 1);
+        file += &format!(
+            "xref\n0 {count}\n0000000000 65535 f \n{table}trailer\n<</Size {count}
+            /Root 1 0 R>>\nstartxref\n{start}\n%%EOF"
+        );
+        file.into()
+    }
+
+    /// A comic from right to left whose third page is broken.
+    fn comic() -> Vec<u8> {
+        let mut picture = Cursor::new(Vec::new());
+        RgbImage::new(200, 300)
+            .write_to(&mut picture, ImageFormat::Png)
+            .unwrap();
+        let picture = picture.into_inner();
+        let info = b"<ComicInfo><Manga>YesAndRightToLeft</Manga></ComicInfo>";
+        let files: [(&str, &[u8]); 6] = [
+            ("ComicInfo.xml", info),
+            ("1.png", &picture),
+            ("2.png", &picture),
+            ("3.png", b"broken"),
+            ("4.png", &picture),
+            ("5.png", &picture),
+        ];
+        let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, bytes) in files {
+            archive
+                .start_file(name, SimpleFileOptions::default())
+                .unwrap();
+            archive.write_all(bytes).unwrap();
+        }
+        archive.finish().unwrap().into_inner()
+    }
+
+    /// Whether the pages in view and those beside them are drawn, and no others.
+    fn is_drawn(reader: &Reader, pages: Range<usize>) -> bool {
+        let mut drawn = reader.page_view.drawn();
+        drawn.sort();
+        drawn == pages.collect::<Vec<_>>()
+    }
+
+    #[gpui::test]
+    fn turns_the_pages_of_a_pdf_and_saves_the_position(cx: &mut TestAppContext) {
+        // The other device has the book with half as many pages.
+        let position = json!({ "page": 5, "pages": 10 });
+        let (folder, reader, mut cx) = open_file("a.pdf", &pdf(20), position, &[], cx);
+        let cx = &mut cx;
+        cx.simulate_resize(size(px(1280.0), px(820.0)));
+        wait(&reader, cx, |it| it.pages_in_view() == (9..11));
+        wait(&reader, cx, |reader| is_drawn(reader, 7..13));
+
+        cx.simulate_keystrokes("right");
+        cx.simulate_click(point(px(1270.0), px(400.0)), Modifiers::default());
+        assert_eq!(reader.read_with(cx, |it, _| it.pages_in_view()), 13..15);
+        wait(&reader, cx, |reader| is_drawn(reader, 11..17));
+        cx.simulate_keystrokes("left");
+        reader.update(cx, |reader, cx| reader.finish(cx));
+
+        let library = Folders::inside(folder.path()).open().unwrap();
+        let item = reader.read_with(cx, |reader, _| reader.item.clone());
+        let position = || library.store.item(&item).unwrap()["position"].clone();
+        let start = Instant::now();
+        while position() != json!({ "page": 11, "pages": 20 }) {
+            assert!(start.elapsed() < Duration::from_secs(9), "never saved");
+            thread::sleep(Duration::from_millis(5));
+        }
+        let days = library.days().unwrap();
+        assert_eq!(days.values().sum::<i64>(), 4);
+
+        cx.simulate_keystrokes("home");
+        assert_eq!(reader.read_with(cx, |it, _| it.pages_in_view()), 0..1);
+        cx.simulate_keystrokes("end");
+        assert_eq!(reader.read_with(cx, |it, _| it.pages_in_view()), 19..20);
+    }
+
+    #[gpui::test]
+    fn finds_text_in_a_pdf_and_marks_its_pages(cx: &mut TestAppContext) {
+        let (_folder, reader, mut cx) =
+            open_file("a.pdf", &pdf(12), Value::Null, &[], cx);
+        let cx = &mut cx;
+        cx.simulate_keystrokes(secondary!("f"));
+        cx.run_until_parked_with_frame();
+        cx.simulate_input("LEAF 7");
+        wait(&reader, cx, |reader| !reader.found.is_empty());
+        reader.update(cx, |reader, cx| {
+            let place = reader.found[0].place;
+            assert_eq!(reader.found[0].text, "leaf 7");
+            reader.jump(cx, move |_| Some(place));
+        });
+        wait(&reader, cx, |reader| reader.pages_in_view().contains(&7));
+
+        cx.simulate_keystrokes("escape");
+        cx.simulate_keystrokes(secondary!("d"));
+        cx.simulate_keystrokes("right");
+        assert!(reader.read_with(cx, |reader, _| reader.bookmark().is_none()));
+        reader.update(cx, |reader, cx| reader.load_marks(cx));
+        cx.simulate_keystrokes("left");
+        wait(&reader, cx, |reader| reader.bookmark().is_some());
+    }
+
+    #[gpui::test]
+    fn shows_a_comic_from_right_to_left_with_a_broken_page(cx: &mut TestAppContext) {
+        let (_folder, reader, mut cx) =
+            open_file("a.cbz", &comic(), Value::Null, &[], cx);
+        let cx = &mut cx;
+        cx.simulate_resize(size(px(1280.0), px(820.0)));
+        wait(&reader, cx, |it| it.pages.style.columns == 2);
+        assert_eq!(reader.read_with(cx, |it, _| it.pages_in_view()), 0..1);
+        cx.simulate_keystrokes("left");
+        assert_eq!(reader.read_with(cx, |it, _| it.pages_in_view()), 1..3);
+        wait(&reader, cx, |it| it.page_view.is_broken(2));
+
+        cx.simulate_keystrokes("left");
+        assert_eq!(reader.read_with(cx, |it, _| it.pages_in_view()), 3..5);
+        wait(&reader, cx, |reader| is_drawn(reader, 1..5));
+        cx.simulate_keystrokes(secondary!("f"));
+        assert!(reader.read_with(cx, |reader, _| reader.panel.is_none()));
+    }
+
+    #[gpui::test]
+    fn moves_around_in_an_enlarged_page_before_it_turns(cx: &mut TestAppContext) {
+        let (_folder, reader, mut cx) = open_file("a.pdf", &pdf(9), Value::Null, &[], cx);
+        let cx = &mut cx;
+        cx.simulate_keystrokes(secondary!("+"));
+        cx.simulate_keystrokes(secondary!("+"));
+        cx.simulate_keystrokes("down");
+        assert_eq!(reader.read_with(cx, |reader, _| reader.page), 0);
+        for _ in 0..20 {
+            cx.simulate_keystrokes("down");
+        }
+        assert!(reader.read_with(cx, |reader, _| reader.page) > 0);
+
+        cx.simulate_keystrokes(secondary!("0"));
+        let page = reader.read_with(cx, |reader, _| reader.page);
+        cx.simulate_keystrokes("up");
+        assert!(reader.read_with(cx, |reader, _| reader.page) < page);
     }
 }

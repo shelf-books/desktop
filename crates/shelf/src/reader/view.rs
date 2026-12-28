@@ -70,6 +70,7 @@ impl Reader {
                 line.paint(start, height, TextAlign::Left, None, window, cx)
                     .ok();
             }
+            Content::Page => self.draw_page(piece.block, window),
             Content::Rule => window.paint_quad(fill(area, theme.muted.alpha(0.5))),
             Content::Picture(path) => {
                 let Some((_, Picture::Ready(picture))) = self.pictures.get(path) else {
@@ -95,6 +96,10 @@ impl Reader {
             false => (usize::MAX, 0),
         };
         let chapter = self.chapter(start).unwrap_or(&self.title).to_owned();
+        let value = match text_of(&self.typesetter.book) {
+            Some(_) => self.pages.text(&(start..end)),
+            None => format!("{} {}", TEXTS.page, self.progress()),
+        };
         let is_on_link = self
             .spot_at(window.mouse_position(), window)
             .is_some_and(|(spot, is_on)| is_on && self.pages.link_at(spot).is_some());
@@ -110,16 +115,20 @@ impl Reader {
             .key_context("Pages")
             .role(Role::Document)
             .aria_label(chapter)
-            .aria_value(self.pages.text(&(start..end)))
+            .aria_value(value)
             .track_focus(&self.focus)
             .absolute()
             .size_full()
             .when(is_on_link, |pages| pages.cursor(CursorStyle::PointingHand))
+            .when(self.page_view.is_enlarged(), |pages| {
+                pages.cursor(CursorStyle::OpenHand)
+            })
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_move(cx.listener(Self::mouse_moved))
             .on_scroll(cx.listener(Self::wheel))
             .child(drawn.size_full())
+            .children(self.broken_pages(window))
     }
 
     fn controls(
@@ -148,6 +157,7 @@ impl Reader {
             (Panel::Marks, TEXTS.marks, icon!("highlighter"), "m"),
             (Panel::Search, TEXTS.search, icon!("search"), "f"),
         ];
+        let panels = panels.into_iter().filter(|(panel, ..)| self.has(*panel));
         let panels = panels.map(|(panel, label, picture, key)| {
             theme
                 .icon_button(label, label, picture, is_open(panel))
@@ -157,13 +167,12 @@ impl Reader {
                     reader.open_panel(Some(panel), window, cx);
                 }))
         });
+        let (label, picture) = match text_of(&self.typesetter.book) {
+            Some(_) => (TEXTS.look, icon!("a-large-small")),
+            None => (TEXTS.page_colors, icon!("palette")),
+        };
         let look = theme
-            .icon_button(
-                "look",
-                TEXTS.look,
-                icon!("a-large-small"),
-                self.is_look_open,
-            )
+            .icon_button("look", label, picture, self.is_look_open)
             .aria_expanded(self.is_look_open)
             .on_click(cx.listener(|reader, _, window, cx| {
                 reader.is_look_open ^= true;
@@ -231,11 +240,6 @@ impl Reader {
 
     fn foot(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = self.theme();
-        let text = &self.typesetter.book.text;
-        let part = &text.sections[self.pages.section.number].part;
-        let count = self.pages.pages.len();
-        let last = self.pages_in_view().end;
-        let read = last as f64 / count as f64 * (part.end - part.start) + part.start;
         let chapter = self.chapter(self.pages.start_of(self.page));
         let back = (!self.came_from.is_empty()).then(|| {
             theme
@@ -265,7 +269,24 @@ impl Reader {
             .text_color(theme.muted)
             .child(left.children(chapter.map(str::to_owned)))
             .children(back)
-            .child(right.child(format!("{} %", (read * 100.0).round())))
+            .child(right.child(self.progress()))
+    }
+
+    /// The share of a text that is read, or the numbers of the pages in view.
+    fn progress(&self) -> String {
+        let count = self.pages.pages.len();
+        let view = self.pages_in_view();
+        let Some(text) = text_of(&self.typesetter.book) else {
+            let first = view.start + 1;
+            return match view.len() {
+                1 => format!("{first} / {count}"),
+                _ => format!("{first}–{} / {count}", view.end),
+            };
+        };
+        let part = &text.sections[self.pages.section.number].part;
+        let share = view.end as f64 / count as f64;
+        let read = share * (part.end - part.start) + part.start;
+        format!("{} %", (read * 100.0).round())
     }
 
     fn panel(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
@@ -313,12 +334,12 @@ impl Reader {
     }
 
     fn contents(&self, cx: &mut Context<Self>) -> AnyElement {
-        let count = self.typesetter.book.text.contents.len();
+        let count = self.contents_of_book().len();
         let rows = cx.processor(|reader: &mut Self, rows: Range<usize>, _, cx| {
             let theme = reader.theme();
             let open = reader.chapter_number(reader.pages.start_of(reader.page));
             let row = |number: usize| {
-                let chapter = &reader.typesetter.book.text.contents[number];
+                let chapter = &reader.contents_of_book()[number];
                 let target: Arc<str> = chapter.target.as_str().into();
                 let is_open = open == Some(number);
                 let name = div().min_w_0().truncate().child(chapter.title.clone());
@@ -354,10 +375,13 @@ impl Reader {
                 }
             };
             let place = mark.place;
-            let text = div()
-                .line_clamp(3)
-                .text_ellipsis()
-                .child(excerpt(&mark.text));
+            let shown = match text_of(&self.typesetter.book) {
+                None if mark.text.is_empty() => {
+                    format!("{} {}", TEXTS.page, place.block + 1)
+                }
+                _ => excerpt(&mark.text),
+            };
+            let text = div().line_clamp(3).text_ellipsis().child(shown.clone());
             let note = (!mark.note.is_empty()).then(|| {
                 let note = div().pt_1().text_xs().text_color(theme.muted);
                 note.line_clamp(3).text_ellipsis().child(mark.note.clone())
@@ -373,7 +397,7 @@ impl Reader {
                     reader.remove_mark(&removed, cx);
                 }));
             theme
-                .button(SharedString::from(&mark.item), mark.text.clone(), false)
+                .button(SharedString::from(&mark.item), shown, false)
                 .h_auto()
                 .py_2()
                 .items_start()
@@ -614,14 +638,13 @@ impl Reader {
                 .p_2()
                 .gap_2()
                 .child(row(TEXTS.page_colors, "colors").children(colors))
-                .child(row(TEXTS.size, "sizes").children(sizes))
-                .child(
-                    row(TEXTS.typeface, "typefaces")
-                        .flex_col()
-                        .children(typefaces),
-                )
-                .child(row(TEXTS.spacing, "spacings").children(spacings))
-                .child(row(TEXTS.width, "widths").children(widths)),
+                .when(text_of(&self.typesetter.book).is_some(), |menu| {
+                    let typefaces = row(TEXTS.typeface, "typefaces").children(typefaces);
+                    menu.child(row(TEXTS.size, "sizes").children(sizes))
+                        .child(typefaces.flex_col())
+                        .child(row(TEXTS.spacing, "spacings").children(spacings))
+                        .child(row(TEXTS.width, "widths").children(widths))
+                }),
         )
     }
 }
@@ -652,6 +675,7 @@ impl Render for Reader {
             field.update(cx, |field, _| field.theme = Some(theme));
         }
         self.load_pictures(window, cx);
+        self.load_pages(window, cx);
         div()
             .id("reader")
             .key_context("Reader")
@@ -673,10 +697,13 @@ impl Render for Reader {
                 reader.open_panel(Some(Panel::Marks), window, cx);
             }))
             .on_action(cx.listener(|reader, _: &Larger, window, cx| {
-                reader.resize(1.0, window, cx);
+                reader.enlarge(true, window, cx);
             }))
             .on_action(cx.listener(|reader, _: &Smaller, window, cx| {
-                reader.resize(-1.0, window, cx);
+                reader.enlarge(false, window, cx);
+            }))
+            .on_action(cx.listener(|reader, _: &WholePage, _, cx| {
+                reader.show_whole_page(cx);
             }))
             .on_key_down(cx.listener(Self::pressed))
             .child(self.pages(window, cx))

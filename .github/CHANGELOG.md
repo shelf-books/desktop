@@ -12,7 +12,8 @@ There is no release yet. What the first one will have:
   books cannot be opened, and Shelf says so.
 - **Reader**: real pages, two in a wide window, turned by click, wheel or key. Table of
   contents, search, highlights with notes, bookmarks, and your choice of font, size, spacing,
-  width and page colour. A book opens where you stopped.
+  width and page colour. Pages of PDFs and comics fill the window and can be enlarged. A book
+  opens where you stopped.
 - **Details**: shelf, rating, notes, dates and lists of each book.
 - **Command line**: `shelf-books import`, `export` and `check` add books, also from Calibre,
   Goodreads and StoryGraph, write them to CSV or JSON, and find missing or broken files.

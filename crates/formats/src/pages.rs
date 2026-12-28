@@ -64,6 +64,11 @@ impl Pages {
         Ok(bytes.into_inner())
     }
 
+    /// Whether it makes sense to search. The pages of a comic are only pictures.
+    pub fn has_text(&self) -> bool {
+        matches!(self.0, Source::Pdf(_))
+    }
+
     /// The text of a page, one line of it per line. Comics have none.
     pub fn text(&self, page: usize) -> Result<String> {
         match &self.0 {

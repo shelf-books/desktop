@@ -115,7 +115,7 @@ impl Covers {
     }
 }
 
-fn rendered(picture: DynamicImage) -> Arc<RenderImage> {
+pub fn rendered(picture: DynamicImage) -> Arc<RenderImage> {
     let mut pixels = picture.into_rgba8();
     for pixel in pixels.pixels_mut() {
         // GPUI wants blue first.
