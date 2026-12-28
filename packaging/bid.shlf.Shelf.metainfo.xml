@@ -136,6 +136,11 @@
       <caption xml:lang="de">Lesen in dunklen Farben</caption>
       <image>https://raw.githubusercontent.com/shelf-books/desktop/main/.github/assets/reader_dark.webp</image>
     </screenshot>
+    <screenshot>
+      <caption>Shelf in 73 seconds</caption>
+      <caption xml:lang="de">Shelf in 73 Sekunden</caption>
+      <video container="webm" codec="av1" width="1920" height="1080">https://raw.githubusercontent.com/shelf-books/desktop/main/.github/assets/video.webm</video>
+    </screenshot>
   </screenshots>
   <content_rating type="oars-1.1" />
   <releases>
