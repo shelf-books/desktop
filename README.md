@@ -33,6 +33,10 @@ No account, no ads, no tracking · <a href="https://shlf.bid">shlf.bid</a>
 <picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/for_you_dark.webp"><img src=".github/assets/for_you_light.webp" width="49%" alt="Suggested books, each with the reason why"></picture>
 </p>
 
+<p align="center">
+<a href="https://youtu.be/cauYA8Vbj8k"><img src=".github/assets/video.webp" width="100%" alt="Watch Shelf in a video of 73 seconds"></a>
+</p>
+
 ## Install
 
 The buttons above lead to the newest version. With these commands, Shelf also gets
