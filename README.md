@@ -21,6 +21,8 @@ A fast, native book app for Windows, Linux and macOS. No account, no ads, no tra
 
 - **Read**: open a book and start reading, without setting anything up first.
 - **Manage**: sort, complete and correct whole collections, like a librarian.
+- **Discover**: search millions of books of [shlf.bid](https://shlf.bid), also without
+  internet once the catalogue is downloaded.
 - **Sync**: keep books, notes and reading progress the same on paired devices, live and
   without an account.
 

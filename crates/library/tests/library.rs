@@ -41,7 +41,7 @@ fn nothing(_: &str, _: &str, _: &str) -> Option<Found> {
 }
 
 fn found(id: u32, title: &str, author: &str) -> Option<Found> {
-    let authors = json!([{ "name": author }]);
+    let authors = json!([{ "id": 1, "name": author }]);
     let book = json!({ "id": id, "language": "de", "title": title, "authors": authors });
     Some(serde_json::from_value(book).unwrap())
 }
@@ -219,16 +219,16 @@ fn covers_never_leave_the_library() {
         json!({ "cover": "../library.db", "coverUrl": "https://evil.example/" });
     set(&mut library, &book, foreign);
     assert!(matches!(
-        library.covers(&book).unwrap()[..],
+        library.covers(&book, "").unwrap()[..],
         [Cover::Book(_)]
     ));
 
     set(&mut library, &book, json!({ "cover": "" }));
-    assert_eq!(library.covers(&book).unwrap().len(), 1);
+    assert_eq!(library.covers(&book, "").unwrap().len(), 1);
 
     let fields = json!({ "language": "de-AT", "cover": "ab12" });
     set(&mut library, "work:7", fields);
-    let covers = library.covers("work:7").unwrap();
+    let covers = library.covers("work:7", "").unwrap();
     let [Cover::Picture(_), Cover::Online(address)] = &covers[..] else {
         panic!("the chosen picture comes first");
     };

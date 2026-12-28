@@ -8,16 +8,13 @@ use heifer::{Options, image_crate::HeifDecoder};
 use image::{
     DynamicImage, Frame, ImageReader, codecs::jpeg::JpegEncoder, imageops::FilterType,
 };
-use library::{Catalogue, Cover, Found, Library};
+use library::{Catalogue, Library};
 use std::{
     fs,
     hash::{DefaultHasher, Hash, Hasher},
     io::Cursor,
     path::PathBuf,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering::Relaxed},
-    },
+    sync::{Arc, Mutex, atomic::AtomicBool},
 };
 
 /// How high a cover is if it is one wide.
@@ -31,9 +28,7 @@ const MAX_PIXELS: u64 = 50_000_000;
 pub struct Covers {
     /// Not the one of the window, so looking for files does not hold up changes.
     library: Mutex<Library>,
-    /// Only asked while `is_online`, which can change at any time.
-    catalogue: Catalogue,
-    is_online: Arc<AtomicBool>,
+    pub catalogue: Catalogue,
     kept: PathBuf,
 }
 
@@ -43,26 +38,24 @@ impl Covers {
         fs::create_dir_all(&kept)?;
         Ok(Covers {
             library: Mutex::new(folders.open()?),
-            catalogue: Catalogue::new(folders.cache.join("answers")),
-            is_online,
+            catalogue: folders.catalogue(is_online),
             kept,
         })
     }
 
-    /// See `Catalogue::find`.
-    pub fn find_book(&self, isbn: &str, title: &str, author: &str) -> Option<Found> {
-        let is_online = self.is_online.load(Relaxed);
-        is_online.then(|| self.catalogue.find(isbn, title, author))?
-    }
-
-    /// The cover of a book, `width` pixels wide.
-    pub fn load(&self, item: &str, width: f32) -> Result<Arc<RenderImage>> {
-        let path = self.kept.join(self.name(item)?);
+    /// The cover of a book, `width` pixels wide. See `Library::covers` for `language`.
+    pub fn load(
+        &self,
+        item: &str,
+        language: &str,
+        width: f32,
+    ) -> Result<Arc<RenderImage>> {
+        let path = self.kept.join(self.name(item, language)?);
         let kept = fs::read(&path).ok().and_then(|bytes| decode(&bytes).ok());
         let cover = match kept {
             Some(cover) => cover,
             None => {
-                let cover = self.find(item)?;
+                let cover = self.find(item, language)?;
                 let file = fs::File::create(&path)?;
                 cover.write_with_encoder(JpegEncoder::new_with_quality(file, 90))?;
                 cover
@@ -78,13 +71,15 @@ impl Covers {
     }
 
     /// Another one as soon as the book has another cover.
-    fn name(&self, item: &str) -> Result<String> {
+    fn name(&self, item: &str, language: &str) -> Result<String> {
         let library = self.lock();
         let book = library.store.item(item)?;
         let mut hasher = DefaultHasher::new();
         item.hash(&mut hasher);
         for name in ["cover", "coverUrl", "file", "language"] {
             let value = book.get(name).and_then(|value| value.as_str());
+            let other = (name == "language" && !language.is_empty()).then_some(language);
+            let value = value.or(other);
             value.hash(&mut hasher);
         }
         // Until a chosen picture arrives from another device, a different one is shown.
@@ -95,11 +90,10 @@ impl Covers {
         Ok(format!("{:016x}.jpg", hasher.finish()))
     }
 
-    fn find(&self, item: &str) -> Result<DynamicImage> {
-        let covers = self.lock().covers(item)?;
+    fn find(&self, item: &str, language: &str) -> Result<DynamicImage> {
+        let covers = self.lock().covers(item, language)?;
         let cover = covers
             .iter()
-            .filter(|cover| self.may_load(cover))
             .find_map(|cover| decode(&cover.load(&self.catalogue).ok()?).ok())
             .context("no cover")?;
         let is_large = cover.width() > KEPT_WIDTH;
@@ -108,10 +102,6 @@ impl Covers {
             false => cover,
         };
         Ok(cover.into_rgb8().into())
-    }
-
-    fn may_load(&self, cover: &Cover) -> bool {
-        self.is_online.load(Relaxed) || !matches!(cover, Cover::Online(_))
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Library> {

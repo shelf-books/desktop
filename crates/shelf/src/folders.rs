@@ -3,11 +3,12 @@
 
 use crate::settings::Settings;
 use anyhow::{Context, Result};
-use library::{Library, device_id, new_item};
+use library::{Catalogue, Library, device_id, new_item};
 use std::{
     fs::{self, DirEntry, File},
     io,
     path::{Path, PathBuf},
+    sync::{Arc, atomic::AtomicBool},
 };
 
 /// Where everything is on this computer.
@@ -53,6 +54,12 @@ impl Folders {
         let chosen = Settings::read(&self.settings()).books;
         let chosen = chosen.filter(|folder| folder.is_dir());
         chosen.unwrap_or_else(|| self.books.clone())
+    }
+
+    /// See `Catalogue::open`.
+    pub fn catalogue(&self, is_online: Arc<AtomicBool>) -> Catalogue {
+        let answers = self.cache.join("answers");
+        Catalogue::open(answers, self.data.join("catalogue"), is_online)
     }
 
     pub fn open(&self) -> Result<Library> {

@@ -4,6 +4,31 @@
 use std::sync::LazyLock;
 
 pub struct Texts {
+    /// Its code.
+    pub language: &'static str,
+    pub catalogue: &'static str,
+    pub search_catalogue: &'static str,
+    pub add_book: &'static str,
+    pub about_book: &'static str,
+    pub first_published: &'static str,
+    pub original_title: &'static str,
+    pub series: &'static str,
+    pub pages: &'static str,
+    pub translators: &'static str,
+    pub subjects: &'static str,
+    pub readers_rating: &'static str,
+    pub editions: &'static str,
+    pub show_all: &'static str,
+    pub show_less: &'static str,
+    pub on_website: &'static str,
+    pub catalogue_note: &'static str,
+    pub catalogue_of: &'static str,
+    pub catalogue_online: &'static str,
+    pub download: &'static str,
+    pub downloading: &'static str,
+    pub downloaded: &'static str,
+    pub update: &'static str,
+    pub delete: &'static str,
     pub search: &'static str,
     pub covers: &'static str,
     pub table: &'static str,
@@ -119,6 +144,32 @@ pub struct Texts {
 }
 
 const ENGLISH: Texts = Texts {
+    language: "en",
+    catalogue: "Catalogue",
+    search_catalogue: "Search the catalogue",
+    add_book: "Add to my books",
+    about_book: "About this book",
+    first_published: "First published",
+    original_title: "Original title",
+    series: "Series",
+    pages: "Pages",
+    translators: "Translation",
+    subjects: "Subjects",
+    readers_rating: "Average rating",
+    editions: "Editions",
+    show_all: "Show all",
+    show_less: "Show less",
+    on_website: "Show on shlf.bid",
+    catalogue_note: "With the whole catalogue on this computer, the search is instant, \
+        works without internet, and shlf.bid does not learn what you search. It needs \
+        about 8 GB, and twice that during an update.",
+    catalogue_of: "On this computer, as of",
+    catalogue_online: "Not downloaded",
+    download: "Download",
+    downloading: "Downloading",
+    downloaded: "The catalogue is on this computer",
+    update: "Update",
+    delete: "Delete",
     search: "Search",
     covers: "Covers",
     table: "Table",
@@ -196,7 +247,8 @@ const ENGLISH: Texts = Texts {
     like_system: "Like the system",
     online: "Online",
     look_up: "Look up books and covers",
-    online_note: "Sends the title, author, ISBN or number of a book to shlf.bid.",
+    online_note: "Sends the title, author, ISBN or number of a book, and what you search in \
+        the catalogue, to shlf.bid.",
     import_export: "Import and export",
     import: "Import",
     export: "Export",
@@ -225,7 +277,7 @@ const ENGLISH: Texts = Texts {
     devices_note: "Your devices connect directly. To find each other they use iroh, the free \
         public relays of n0 and our own, shlf.bid. If no direct way exists, a relay passes on \
         the encrypted data. It sees network addresses, never your books. None of this \
-        happens before you pair a device.",
+        happens without a paired device or an open code.",
     connection: "Connection",
     shared_folder: "Shared folder",
     shared_note: "Exchanges books and notes with Shelf for Android. The files in it are not \
@@ -240,6 +292,32 @@ const ENGLISH: Texts = Texts {
 };
 
 const GERMAN: Texts = Texts {
+    language: "de",
+    catalogue: "Katalog",
+    search_catalogue: "Im Katalog suchen",
+    add_book: "Zu meinen Büchern",
+    about_book: "Über dieses Buch",
+    first_published: "Erschienen",
+    original_title: "Originaltitel",
+    series: "Reihe",
+    pages: "Seiten",
+    translators: "Übersetzung",
+    subjects: "Themen",
+    readers_rating: "Durchschnitt",
+    editions: "Ausgaben",
+    show_all: "Alles zeigen",
+    show_less: "Weniger zeigen",
+    on_website: "Auf shlf.bid zeigen",
+    catalogue_note: "Mit dem ganzen Katalog auf diesem Computer ist die Suche sofort \
+        fertig, geht ohne Internet, und shlf.bid erfährt nicht, was du suchst. Er \
+        braucht etwa 8 GB, beim Aktualisieren doppelt so viel.",
+    catalogue_of: "Auf diesem Computer, Stand",
+    catalogue_online: "Nicht heruntergeladen",
+    download: "Herunterladen",
+    downloading: "Wird heruntergeladen",
+    downloaded: "Der Katalog ist auf diesem Computer",
+    update: "Aktualisieren",
+    delete: "Löschen",
     search: "Suchen",
     covers: "Cover",
     table: "Tabelle",
@@ -318,7 +396,8 @@ const GERMAN: Texts = Texts {
     like_system: "Wie das System",
     online: "Online",
     look_up: "Bücher und Cover nachschlagen",
-    online_note: "Schickt Titel, Autor, ISBN oder Nummer eines Buchs an shlf.bid.",
+    online_note: "Schickt Titel, Autor, ISBN oder Nummer eines Buchs an shlf.bid, und was du \
+        im Katalog suchst.",
     import_export: "Import und Export",
     import: "Importieren",
     export: "Exportieren",
@@ -347,7 +426,8 @@ const GERMAN: Texts = Texts {
     devices_note: "Deine Geräte verbinden sich direkt. Um sich zu finden, nutzen sie iroh, die \
         freien öffentlichen Relays von n0 und unser eigenes, shlf.bid. Gibt es keinen direkten \
         Weg, leitet ein Relay die verschlüsselten Daten weiter. Es sieht Netzwerkadressen, nie \
-        deine Bücher. Nichts davon geschieht, bevor du ein Gerät koppelst.",
+        deine Bücher. Ohne gekoppeltes Gerät und ohne \
+        offenen Code geschieht nichts davon.",
     connection: "Verbindung",
     shared_folder: "Gemeinsamer Ordner",
     shared_note: "Tauscht Bücher und Notizen mit Shelf für Android aus. Die Dateien darin sind \
@@ -379,6 +459,20 @@ impl Texts {
             ("Read", self.read, icon!("circle-check")),
             ("Abandoned", self.abandoned, icon!("circle-x")),
         ]
+    }
+
+    /// How the catalogue calls a kind of edition, or the same word if it is a new one.
+    pub fn format(&self, format: &str) -> String {
+        let names = match format {
+            "hardcover" => ["Hardcover", "Gebunden"],
+            "paperback" => ["Paperback", "Taschenbuch"],
+            "ebook" => ["E-book", "E-Book"],
+            "audiobook" => ["Audiobook", "Hörbuch"],
+            "comic" => ["Comic", "Comic"],
+            "mass market" => ["Mass market", "Taschenbuch"],
+            _ => [format, format],
+        };
+        names[usize::from(self.language == "de")].into()
     }
 
     /// The colours of highlights.
