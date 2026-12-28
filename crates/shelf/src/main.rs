@@ -43,6 +43,7 @@ mod places;
 mod reader;
 mod recommendations;
 mod settings;
+mod several;
 mod sides;
 mod suggestions;
 mod texts;

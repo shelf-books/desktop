@@ -190,6 +190,19 @@ pub struct Texts {
     pub dismiss: &'static str,
     pub dismissed: &'static str,
     pub no_suggestions: &'static str,
+    pub edit: &'static str,
+    pub done: &'static str,
+    pub add: &'static str,
+    pub name: &'static str,
+    pub rename: &'static str,
+    pub delete_list: &'static str,
+    pub list_deleted: &'static str,
+    pub selected: &'static str,
+    pub changed: &'static str,
+    pub same_for_all: &'static str,
+    pub wrong_language: &'static str,
+    pub wrong_number: &'static str,
+    pub no_title: &'static str,
 }
 
 const ENGLISH: Texts = Texts {
@@ -372,8 +385,8 @@ const ENGLISH: Texts = Texts {
     suggestions: "Suggestions",
     add_tag: "Add a tag",
     remove_tag: "Remove tag",
-    add_series: "Another series",
-    add_volume: "Another number",
+    add_series: "Add a series",
+    add_volume: "Add its number",
     open_page: "Open the whole page",
     close_page: "Close the whole page",
     popular: "Most read",
@@ -386,6 +399,19 @@ const ENGLISH: Texts = Texts {
     dismiss: "Not for me",
     dismissed: "This book is no longer suggested",
     no_suggestions: "Rate a few books or put them on a shelf, then suggestions appear here.",
+    edit: "Edit",
+    done: "Done",
+    add: "Add",
+    name: "Name",
+    rename: "Rename",
+    delete_list: "Delete the list",
+    list_deleted: "The list is deleted",
+    selected: "books selected",
+    changed: "books changed",
+    same_for_all: "For all of them",
+    wrong_language: "Write a language like this",
+    wrong_number: "Write a number",
+    no_title: "A book needs a title",
 };
 
 const GERMAN: Texts = Texts {
@@ -573,8 +599,8 @@ const GERMAN: Texts = Texts {
     suggestions: "Vorschläge",
     add_tag: "Schlagwort hinzufügen",
     remove_tag: "Schlagwort entfernen",
-    add_series: "Andere Reihe",
-    add_volume: "Andere Nummer",
+    add_series: "Reihe hinzufügen",
+    add_volume: "Nummer hinzufügen",
     open_page: "Ganze Seite öffnen",
     close_page: "Ganze Seite schließen",
     popular: "Meistgelesen",
@@ -588,6 +614,19 @@ const GERMAN: Texts = Texts {
     dismissed: "Dieses Buch wird nicht mehr vorgeschlagen",
     no_suggestions: "Bewerte ein paar Bücher oder stelle sie in ein Regal, \
         dann erscheinen hier Vorschläge.",
+    edit: "Bearbeiten",
+    done: "Fertig",
+    add: "Hinzufügen",
+    name: "Name",
+    rename: "Umbenennen",
+    delete_list: "Liste löschen",
+    list_deleted: "Die Liste ist gelöscht",
+    selected: "Bücher ausgewählt",
+    changed: "Bücher geändert",
+    same_for_all: "Für alle",
+    wrong_language: "Schreibe eine Sprache so",
+    wrong_number: "Schreibe eine Zahl",
+    no_title: "Ein Buch braucht einen Titel",
 };
 
 /// By their codes, in English and German.
@@ -706,6 +745,23 @@ impl Texts {
         let names = LANGUAGES.iter().find(is_same).map(|(_, names)| names);
         let name = names.map_or(code, |names| names[usize::from(self.language == "de")]);
         name.to_owned().into()
+    }
+
+    /// The code of a language by its name, or the code itself.
+    pub fn language_code(&self, text: &str) -> Option<String> {
+        let text = text.trim().to_lowercase();
+        let is_name =
+            |names: &[&str; 2]| names.iter().any(|it| it.to_lowercase() == text);
+        let known = LANGUAGES.iter().find(|(_, names)| is_name(names));
+        let is_code = || {
+            let main = text.split(['-', '_']).next().unwrap_or_default();
+            let is_short = (2..=3).contains(&main.len());
+            is_short && main.bytes().all(|it| it.is_ascii_lowercase())
+        };
+        match known {
+            Some((code, _)) => Some((*code).into()),
+            None => is_code().then_some(text),
+        }
     }
 
     /// How the catalogue calls a kind of edition, or the same word if it is a new one.

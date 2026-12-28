@@ -909,6 +909,11 @@ fn what_the_user_wrote_counts_more_than_the_catalogue() {
     let book = &shelf.books[0];
     assert!(book.is_on("tag:beach-reads") && !book.is_on("tag:space"));
     assert_eq!((book.series.as_str(), book.volume), ("Mine", 0));
+
+    let shelf = change(json!({ "series": null, "volume": 2, "year": 1964, "pages": 9 }));
+    let book = &shelf.books[0];
+    assert_eq!((book.series.as_str(), book.volume), ("Dune Saga", 2));
+    assert_eq!((book.year, book.pages), (1964, 9));
     assert_eq!(shelf.label(Kind::Tag, "beach-reads"), "Beach reads");
 
     let filter = |places: &[&str]| places.iter().map(|it| (*it).into()).collect();

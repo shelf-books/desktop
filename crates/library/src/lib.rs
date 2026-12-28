@@ -88,7 +88,7 @@ impl Library {
         let same = self.same()?;
         let fields = [
             "title", "author", "shelf", "added", "language", "rating", "series",
-            "volume", "file",
+            "volume", "year", "pages", "file",
         ];
         let (path, device) = (&self.path, &self.device);
         let read = |field| sorted(&Store::open(path, device)?, field);
@@ -99,7 +99,7 @@ impl Library {
             (found, abouts)
         });
         let mut values = found.into_iter().collect::<Result<Vec<_>>>()?;
-        let (titles, others) = values.split_first_mut().expect("there are nine");
+        let (titles, others) = values.split_first_mut().expect("there are eleven");
         let [
             authors,
             shelves,
@@ -108,10 +108,12 @@ impl Library {
             ratings,
             series,
             volumes,
+            years,
+            pages,
             files,
         ] = others
         else {
-            unreachable!("there are nine")
+            unreachable!("there are eleven")
         };
         let (mut abouts, tags) = (abouts?.into_iter().peekable(), self.tags()?);
         // Many books share few tags.
@@ -140,10 +142,13 @@ impl Library {
             }
             let about = take(&mut abouts, &item);
             // What the user wrote counts more than the catalogue.
+            let volume = take(volumes, &item).as_i64();
             let (series, volume) = match take(series, &item) {
-                Value::String(name) => (name, take(volumes, &item).as_i64().unwrap_or(0)),
-                _ => (about.series, about.volume),
+                Value::String(name) => (name, volume.unwrap_or(0)),
+                _ => (about.series, volume.unwrap_or(about.volume)),
             };
+            let year = take(years, &item).as_i64().unwrap_or(about.year);
+            let pages = take(pages, &item).as_i64().unwrap_or(about.pages);
             let mut tags: Vec<_> = about.tags.iter().map(|it| shared(it)).collect();
             for (field, label) in own_tags.remove(&item).into_iter().flatten() {
                 let slug = &field["tag:".len()..];
@@ -164,8 +169,8 @@ impl Library {
                 series,
                 volume,
                 tags,
-                year: about.year,
-                pages: about.pages,
+                year,
+                pages,
                 description: about.description,
                 item,
             });
@@ -321,6 +326,19 @@ impl Library {
             .collect())
     }
 
+    /// Gives a list another name, or takes all books off it, as one step for `undo`.
+    pub fn rename_list(&mut self, old: &str, name: Option<&str>) -> Result<()> {
+        let books = self.store.fields(old)?.into_iter();
+        let books = books.filter(|(_, field, _)| field == old);
+        let changes = books.map(|(item, ..)| {
+            let mut set = Fields::from_iter([(old.into(), Value::Null)]);
+            set.extend(name.map(list));
+            let time = None;
+            Change { item, set, time }
+        });
+        self.change(changes.collect())
+    }
+
     /// Makes two books one. What `into` does not know yet is taken from `book`.
     pub fn merge(&mut self, book: &str, into: &str) -> Result<()> {
         let changes = self.merged(&self.everything()?, book, into, None)?;
@@ -405,6 +423,12 @@ pub fn new_item(kind: &str) -> Result<String> {
     let mut bytes = [0; 16];
     getrandom::fill(&mut bytes)?;
     Ok(format!("{kind}:{}", hex::encode(bytes)))
+}
+
+/// Whether these are the fields of an item that is no book of the user. A mark that it
+/// is not wanted does not make it one.
+pub fn is_unknown(book: &Fields) -> bool {
+    book.contains_key("removed") || !book.contains_key("title")
 }
 
 fn is_book(item: &str) -> bool {

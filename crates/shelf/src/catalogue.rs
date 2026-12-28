@@ -34,6 +34,10 @@ pub struct Download {
 impl LibraryView {
     /// The fields of a book that is only in the catalogue.
     pub fn found_fields(&self, item: &str) -> Option<Map<String, Value>> {
+        let details = self.details.iter().filter(|it| it.is_new);
+        if let Some(details) = details.into_iter().find(|it| it.item == item) {
+            return Some(details.fields().clone());
+        }
         if let Some((_, fields)) = self.offered.as_ref().filter(|it| it.0 == item) {
             return Some(fields.clone());
         }
@@ -115,8 +119,17 @@ impl LibraryView {
         let work = &details.work;
         let mut books = self.newest.books.iter();
         let book = books.find(|it| !details.is_new && it.item == details.item);
+        let number = |value: &Value| value.as_i64().unwrap_or(0);
+        let first = [&work["first_published"], &work["year"]].map(number);
+        let first = first.into_iter().find(|it| *it > 0).unwrap_or(0);
+        let own = book.map_or((0, 0), |it| (it.year, it.pages));
+        let or = |own: i64, other: i64| if own > 0 { own } else { other };
+        let year = or(own.0, first);
+        let pages = or(own.1, number(&work["pages"]));
         // Until the catalogue was asked about it.
-        let book = book.filter(|it| !it.tags.is_empty() || !it.series.is_empty());
+        let has_own_series = details.fields().contains_key("series");
+        let book = book
+            .filter(|it| has_own_series || !it.tags.is_empty() || !it.series.is_empty());
         let tag = |slug: &str, label: &str| {
             let known = self.newest.tags.get(slug).cloned();
             known.unwrap_or_else(|| Tag {
@@ -160,6 +173,8 @@ impl LibraryView {
             series_id: is_same.then(|| id(series)).flatten(),
             series: series_name,
             volume,
+            year,
+            pages,
             tags,
             author_ids: authors,
             reason: self.reasons.get(&details.item).cloned(),
@@ -305,12 +320,9 @@ fn day_text(release: &str) -> String {
 impl Details {
     /// What the catalogue knows about the book.
     pub fn about(&self, theme: Theme, cx: &Context<LibraryView>) -> Option<Div> {
-        let work = self.work.as_object()?;
-        let first = work.get("first_published").or(work.get("year"));
+        self.work.as_object()?;
         let rows = [
-            (TEXTS.first_published, first.and_then(number)),
             (TEXTS.original_title, string(&self.work["original_title"])),
-            (TEXTS.pages, number(&self.work["pages"])),
             (TEXTS.translators, joined(texts(&self.work["translators"]))),
             (TEXTS.readers_rating, rating_text(&self.work["stats"])),
         ];

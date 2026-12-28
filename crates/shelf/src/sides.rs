@@ -53,7 +53,8 @@ impl LibraryView {
             true => 0.0,
             false => sides.left.clamp(*LEFT.start(), *LEFT.end()),
         };
-        if self.details.is_none() || self.settings.is_open || self.is_book_open {
+        let has_right = self.details.is_some() || self.several.is_some();
+        if !has_right || self.settings.is_open || self.is_book_open {
             return (left, 0.0);
         }
         let room = f32::from(window.viewport_size().width) - left - MIDDLE;
@@ -114,7 +115,7 @@ impl LibraryView {
                     self.settings.saved.sides.left = place;
                 }
             }
-            Side::Right if self.details.is_some() && !self.is_book_open => {
+            Side::Right if !self.is_book_open => {
                 let width = f32::from(window.viewport_size().width) - place;
                 if width < CLOSES * RIGHT.start() {
                     return self.close_details(window, cx);

@@ -4,16 +4,17 @@
 use crate::{
     books::{Picture, cover},
     field::{Field, FieldEvent},
+    filters::Menu,
     library_view::LibraryView,
     texts::TEXTS,
-    theme::{GAP, SERIF, Theme, icon, shadow},
+    theme::{GAP, SERIF, Theme, icon},
 };
 use gpui::{
-    Context, Div, Entity, Role, SharedString, Stateful, Subscription, Window, deferred,
-    div, prelude::*, px,
+    ClickEvent, Context, Div, Entity, FocusHandle, Role, SharedString, Stateful,
+    Subscription, Window, div, prelude::*, px,
 };
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
-use library::{Kind, Tag, put_on};
+use library::{Book, Kind, Tag};
 use serde_json::{Map, Value, json};
 
 /// On the page of the book.
@@ -21,16 +22,24 @@ pub const LARGE_COVER_WIDTH: f32 = 220.0;
 const COVER_WIDTH: f32 = 160.0;
 const LEFT_COLUMN: f32 = 260.0;
 const TEXT_WIDTH: f32 = 720.0;
+const LABEL_WIDTH: f32 = 104.0;
 /// Below this the page of a book has one column.
 const TWO_COLUMNS: f32 = 640.0;
 /// So many are shown at the side.
 const FEW_TAGS: usize = 10;
+/// What can be corrected about a book.
+const EDITED: [&str; 8] = [
+    "title", "author", "series", "volume", "language", "year", "pages", "isbn",
+];
 
 /// What links to pages, see `LibraryView::facts`.
 #[derive(Default)]
 pub struct Facts {
     pub series: String,
     pub volume: i64,
+    /// Both are 0 if they are not known.
+    pub year: i64,
+    pub pages: i64,
     pub series_id: Option<u32>,
     pub tags: Vec<Tag>,
     pub author_ids: Vec<(String, Option<u32>)>,
@@ -43,7 +52,8 @@ pub struct Facts {
 pub struct Details {
     pub item: String,
     pub cover: Picture,
-    pub is_menu_open: bool,
+    /// Whether what is known about it can be corrected now.
+    pub is_edited: bool,
     /// In the catalogue, but not in the library.
     pub is_new: bool,
     /// What the catalogue knows, see `Catalogue::work`.
@@ -52,7 +62,7 @@ pub struct Details {
     pub is_work_open: bool,
     fields: Map<String, Value>,
     /// The text fields by the name of what they change.
-    inputs: [(&'static str, Entity<Field>); 6],
+    inputs: Vec<(&'static str, Entity<Field>)>,
     list: Entity<Field>,
     tag: Entity<Field>,
     _subscriptions: Vec<Subscription>,
@@ -83,12 +93,21 @@ impl Details {
         Details {
             item,
             cover: Picture::Loading,
-            is_menu_open: false,
+            is_edited: false,
             is_new: false,
             work: Value::Null,
             is_work_open: false,
             fields: Map::new(),
-            inputs: [
+            inputs: vec![
+                ("title", field(TEXTS.title, TEXTS.title, line, cx)),
+                ("author", field(TEXTS.author, TEXTS.author, line, cx)),
+                (
+                    "language",
+                    field(TEXTS.language_heading, TEXTS.add, line, cx),
+                ),
+                ("year", field(TEXTS.year, TEXTS.add, line, cx)),
+                ("pages", field(TEXTS.pages, TEXTS.add, line, cx)),
+                ("isbn", field("ISBN", TEXTS.add, line, cx)),
                 ("started", field(TEXTS.started, TEXTS.add_date, line, cx)),
                 ("finished", field(TEXTS.finished, TEXTS.add_date, line, cx)),
                 ("series", field(TEXTS.series, TEXTS.add_series, line, cx)),
@@ -102,64 +121,81 @@ impl Details {
         }
     }
 
-    pub fn update(&mut self, fields: Map<String, Value>, cx: &mut Context<LibraryView>) {
+    /// `book` also has what only the catalogue knows.
+    pub fn update(
+        &mut self,
+        fields: Map<String, Value>,
+        book: Option<&Book>,
+        cx: &mut Context<LibraryView>,
+    ) {
         self.fields = fields;
         for (name, input) in &self.inputs {
             let value = self.fields.get(*name).unwrap_or(&Value::Null);
-            let text = match value.as_i64() {
-                Some(volume) if *name == "volume" => volume.to_string(),
-                Some(time) => date_text(time),
-                None => value.as_str().unwrap_or_default().into(),
+            let number = |number: i64| match number > 0 {
+                true => number.to_string(),
+                false => String::new(),
+            };
+            let text = match (*name, book) {
+                ("series", Some(book)) => book.series.clone(),
+                ("volume", Some(book)) => number(book.volume),
+                ("year", Some(book)) => number(book.year),
+                ("pages", Some(book)) => number(book.pages),
+                ("started" | "finished", _) => {
+                    value.as_i64().map(date_text).unwrap_or_default()
+                }
+                ("language", _) => TEXTS
+                    .language_name(value.as_str().unwrap_or_default())
+                    .into(),
+                _ => value.as_str().unwrap_or_default().into(),
             };
             input.update(cx, |input, cx| input.update(&text, cx));
         }
     }
 
-    /// What the user typed since the last time, and whether all of it was understood.
+    /// What the user typed since the last time, and what is wrong with the rest of it.
     pub fn take_typed(
         &self,
         cx: &mut Context<LibraryView>,
-    ) -> (Map<String, Value>, bool) {
+    ) -> (Map<String, Value>, Option<String>) {
         let mut typed = Map::new();
-        let mut is_understood = true;
+        let mut problem = None;
         for (name, input) in &self.inputs {
             let Some(text) = input.read(cx).unsaved().map(str::to_owned) else {
                 continue;
             };
-            let is_date = ["started", "finished"].contains(name);
-            let value = match text.trim() {
-                "" => Some(Value::Null),
-                text if *name == "volume" => {
-                    Some(text.parse::<i64>().map_or(Value::Null, Value::from))
-                }
-                text if is_date => parse_date(text).map(Value::from),
-                _ => Some(text.into()),
-            };
-            is_understood &= value.is_some();
-            input.update(cx, |input, cx| match value.is_some() {
+            let value = parse(name, &text);
+            input.update(cx, |input, cx| match value.is_ok() {
                 true => input.mark_saved(),
                 false => input.revert(cx),
             });
-            typed.extend(value.map(|value| ((*name).into(), value)));
+            match value {
+                Ok(value) => _ = typed.insert((*name).into(), value),
+                Err(text) => problem = Some(text),
+            }
         }
-
-        let list = self.list.read(cx).text().trim().to_owned();
-        if !list.is_empty() {
-            typed.extend([library::list(&list)]);
-            self.list.update(cx, |list, cx| list.clear(cx));
+        let named = [
+            (&self.list, library::list as fn(&str) -> _),
+            (&self.tag, library::tag),
+        ];
+        for (input, field) in named {
+            typed.extend(take_name(input, field, cx));
         }
-        let tag = self.tag.read(cx).text().trim().to_owned();
-        if !tag.is_empty() {
-            typed.extend([library::tag(&tag)]);
-            self.tag.update(cx, |tag, cx| tag.clear(cx));
-        }
-        (typed, is_understood)
+        (typed, problem)
     }
 
     #[cfg(test)]
     pub fn focus_notes(&self, window: &mut Window, cx: &mut Context<LibraryView>) {
-        let notes = &self.inputs[4].1;
+        let notes = self.input("notes");
         window.focus(&notes.read(cx).focus.clone(), cx);
+    }
+
+    pub fn input(&self, name: &str) -> &Entity<Field> {
+        let input = self.inputs.iter().find(|(input, _)| *input == name);
+        &input.expect("all are made at the start").1
+    }
+
+    pub fn fields(&self) -> &Map<String, Value> {
+        &self.fields
     }
 
     pub fn text(&self, name: &str) -> &str {
@@ -167,26 +203,13 @@ impl Details {
         value.unwrap_or_default()
     }
 
+    pub fn rating(&self) -> Option<i64> {
+        self.fields.get("rating").and_then(Value::as_i64)
+    }
+
     /// Whether the user took this tag away.
     pub fn has_hidden(&self, tag: &str) -> bool {
         self.fields.get(tag).is_some_and(|label| label == "")
-    }
-
-    /// For the first change of a new book.
-    pub fn with_found(&self, set: Map<String, Value>) -> Map<String, Value> {
-        let mut all = self.fields.clone();
-        all.insert("added".into(), Timestamp::now().as_millisecond().into());
-        all.insert("removed".into(), Value::Null);
-        all.insert("dismissed".into(), Value::Null);
-        all.extend(set);
-        all
-    }
-
-    fn put_on(&self, shelf: &str) -> Value {
-        match self.text("shelf") == shelf {
-            true => json!({ "shelf": null }),
-            false => put_on(&self.fields, shelf),
-        }
     }
 
     pub fn render(
@@ -199,6 +222,9 @@ impl Details {
         let theme = Theme::of(window, cx);
         let (title, author) = (self.text("title"), self.text("author"));
         let title_line = div().pt_5().font_family(SERIF).text_xl();
+        let title_line = title_line.line_height(px(26.0)).child(title.to_owned());
+        let authors = self.authors(facts, theme, cx).justify_center();
+        let is_edited = self.is_edited;
         div()
             .id("details")
             .role(Role::Complementary)
@@ -221,13 +247,13 @@ impl Details {
                     .text_center()
                     .pt_7()
                     .child(cover(theme, &self.cover, title, author, COVER_WIDTH))
-                    .child(title_line.line_height(px(26.0)).child(title.to_owned()))
-                    .child(self.authors(facts, theme, cx).justify_center()),
+                    .when(!is_edited, |it| it.child(title_line).child(authors)),
             )
+            .children(is_edited.then(|| self.edited(theme, cx).pt_5()))
             .children(self.read_button(facts, theme, cx))
-            .child(self.shelves(theme, cx))
-            .child(self.stars(theme, cx))
-            .children(self.links(facts, theme, cx))
+            .child(shelf_buttons(self.text("shelf"), theme, cx))
+            .child(star_buttons(self.rating(), theme, cx).pb_4())
+            .children((!is_edited).then(|| self.links(facts, theme, cx)))
             .children(self.dates(theme))
             .children(self.added(theme))
             .children(self.tags(facts, FEW_TAGS, theme, cx))
@@ -240,6 +266,7 @@ impl Details {
     pub fn page(
         &self,
         facts: &Facts,
+        focus: &FocusHandle,
         window: &mut Window,
         cx: &mut Context<LibraryView>,
     ) -> Stateful<Div> {
@@ -253,8 +280,8 @@ impl Details {
             .items_center()
             .child(cover(theme, &self.cover, title, author, LARGE_COVER_WIDTH))
             .children(self.read_button(facts, theme, cx))
-            .child(self.shelves(theme, cx))
-            .child(self.stars(theme, cx))
+            .child(shelf_buttons(self.text("shelf"), theme, cx))
+            .child(star_buttons(self.rating(), theme, cx).pb_4())
             .child(
                 div()
                     .w_full()
@@ -263,25 +290,23 @@ impl Details {
                     .child(self.lists(theme, cx)),
             );
         let title_line = div().font_family(SERIF).text_size(px(32.0));
-        let [_, _, series, volume, ..] = &self.inputs;
-        let own = [
-            labelled(theme, TEXTS.series, series.1.clone()),
-            labelled(theme, TEXTS.volume, volume.1.clone()),
-        ];
-        let own = (!self.is_new).then(|| div().pt_5().children(own));
+        let head = match self.is_edited {
+            true => self.edited(theme, cx),
+            false => div()
+                .child(title_line.line_height(px(40.0)).child(title.to_owned()))
+                .child(self.authors(facts, theme, cx).ml(px(-10.0)))
+                .child(self.links(facts, theme, cx).pt_3()),
+        };
         let right = div()
             .flex_1()
             .min_w_0()
             .max_w(px(TEXT_WIDTH))
             .flex()
             .flex_col()
-            .child(title_line.line_height(px(40.0)).child(title.to_owned()))
-            .child(self.authors(facts, theme, cx).ml(px(-10.0)))
-            .child(div().pt_3().children(self.links(facts, theme, cx)))
+            .child(head)
             .children(self.tags(facts, usize::MAX, theme, cx))
             .children(self.texts(theme, cx))
-            .children(self.about(theme, cx))
-            .children(own);
+            .children(self.about(theme, cx));
         let is_narrow = f32::from(window.viewport_size().width) < TWO_COLUMNS + 320.0;
         let columns = div()
             .flex()
@@ -290,6 +315,7 @@ impl Details {
             .child(left)
             .child(right);
         div()
+            .track_focus(focus)
             .id("page of the book")
             .role(Role::Main)
             .aria_label(title.to_owned())
@@ -319,13 +345,24 @@ impl Details {
         div().flex().flex_wrap().max_w_full().children(links)
     }
 
-    /// The series and the language.
-    fn links(
-        &self,
-        facts: &Facts,
-        theme: Theme,
-        cx: &Context<LibraryView>,
-    ) -> impl Iterator<Item = Div> {
+    /// The fields to correct what is known, with a button to be done.
+    fn edited(&self, theme: Theme, cx: &Context<LibraryView>) -> Div {
+        let fields = EDITED.map(|name| {
+            let input = self.input(name);
+            let field = div().rounded_md().bg(theme.field).child(input.clone());
+            labelled(theme, input.read(cx).label(), field.my(px(2.0)))
+        });
+        let done = theme.main_button("done", TEXTS.done);
+        let done = done.on_click(cx.listener(|view, _, window, cx| {
+            view.edit_details(false, window, cx);
+        }));
+        div()
+            .children(fields)
+            .child(div().pt_3().pl(px(LABEL_WIDTH)).flex().child(done))
+    }
+
+    /// The series, the language, the year and the number of pages.
+    fn links(&self, facts: &Facts, theme: Theme, cx: &Context<LibraryView>) -> Div {
         let Facts { series, volume, .. } = facts;
         let has_series = !series.is_empty();
         let series = has_series.then(|| {
@@ -350,7 +387,15 @@ impl Details {
             );
             labelled(theme, TEXTS.language_heading, div().flex().child(link))
         });
-        series.into_iter().chain(language)
+        let numbers = [
+            (TEXTS.first_published, facts.year),
+            (TEXTS.pages, facts.pages),
+        ];
+        let numbers = numbers.into_iter().filter(|(_, number)| *number > 0);
+        let numbers = numbers.map(|(label, number)| {
+            labelled(theme, label, div().px(px(10.0)).child(number.to_string()))
+        });
+        div().children(series).children(language).children(numbers)
     }
 
     /// Categories and tags. Those of a book in the library can be changed.
@@ -447,117 +492,46 @@ impl Details {
         let size =
             theme
                 .icon_button("page", label, picture, false)
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    view.is_book_open = !is_page;
-                    cx.notify();
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.open_book_page(!is_page, window, cx);
                 }));
+        let is_edited = self.is_edited;
+        let edit = theme
+            .icon_button("edit", TEXTS.edit, icon!("pencil-line"), is_edited)
+            .aria_expanded(is_edited)
+            .on_click(cx.listener(move |view, _, window, cx| {
+                view.edit_details(!is_edited, window, cx);
+            }));
         let more = theme
-            .icon_button("more", TEXTS.more, icon!("ellipsis"), self.is_menu_open)
-            .aria_expanded(self.is_menu_open)
-            .on_click(cx.listener(|view, _, _, cx| view.open_menu(true, cx)));
+            .icon_button("more", TEXTS.more, icon!("ellipsis"), false)
+            .on_click(cx.listener(|view, event: &ClickEvent, window, cx| {
+                view.open_menu_at(Menu::Books, event.position(), window, cx);
+            }));
         let close = theme
             .icon_button("close", TEXTS.close, icon!("x"), false)
             .on_click(cx.listener(|view, _, window, cx| view.close_details(window, cx)));
-        let menu = self.is_menu_open.then(|| {
-            let remove = theme
-                .button("remove", TEXTS.remove, false)
-                .role(Role::MenuItem)
-                .aria_keyshortcuts("Delete")
-                .on_click(cx.listener(|view, _, window, cx| view.remove(window, cx)))
-                .child(TEXTS.remove);
-            div()
-                .absolute()
-                .top(px(40.0))
-                .right_0()
-                .w(px(160.0))
-                .p_1()
-                .occlude()
-                .rounded_lg()
-                .bg(theme.page)
-                .border_1()
-                .border_color(theme.hairline())
-                .shadow(shadow(8.0))
-                .on_mouse_down_out(
-                    cx.listener(|view, _, _, cx| view.open_menu(false, cx)),
-                )
-                .child(remove)
-        });
         div()
-            .relative()
             .mr(px(-8.0))
             .flex()
             .justify_end()
-            .when(!self.is_new, |it| it.child(more))
-            .children(menu.map(deferred))
+            .when(!self.is_new, |it| it.child(edit))
+            .child(more)
             .child(size)
             .child(close)
-    }
-
-    /// Icons in one row, of which the chosen one has its name beside it.
-    fn shelves(&self, theme: Theme, cx: &mut Context<LibraryView>) -> Stateful<Div> {
-        let buttons = TEXTS.shelves().map(|(shelf, name, picture)| {
-            let is_chosen = self.text("shelf") == shelf;
-            let change = self.put_on(shelf);
-            theme
-                .icon_button(shelf, name, picture, is_chosen)
-                .role(Role::RadioButton)
-                .on_click(cx.listener(move |view, _, window, cx| {
-                    view.change(change.clone(), window, cx);
-                }))
-                .when(is_chosen, |button| button.child(name))
-        });
-        div()
-            .id("shelves")
-            .role(Role::RadioGroup)
-            .aria_label(TEXTS.shelf)
-            .pt_4()
-            .flex()
-            .justify_center()
-            .gap_1()
-            .children(buttons)
-    }
-
-    fn stars(&self, theme: Theme, cx: &mut Context<LibraryView>) -> Stateful<Div> {
-        let rating = self.fields.get("rating").and_then(Value::as_i64);
-        let stars = (1..=5).map(|star| {
-            let is_same = rating == Some(star);
-            let change = json!({ "rating": (!is_same).then_some(star) });
-            let (picture, color) = match rating >= Some(star) {
-                true => (icon!("star-filled"), theme.accent),
-                false => (icon!("star"), theme.muted),
-            };
-            theme
-                .button(("star", star as usize), format!("{star}/5"), false)
-                .role(Role::RadioButton)
-                .aria_selected(is_same)
-                .px_1()
-                .on_click(cx.listener(move |view, _, window, cx| {
-                    view.change(change.clone(), window, cx);
-                }))
-                .child(icon(picture, color))
-        });
-        div()
-            .id("rating")
-            .role(Role::RadioGroup)
-            .aria_label(TEXTS.rating)
-            .pt_1()
-            .pb_4()
-            .flex()
-            .justify_center()
-            .children(stars)
     }
 
     /// Only those that a book on this shelf can have.
     fn dates(&self, theme: Theme) -> impl Iterator<Item = Div> {
         let shelf = self.text("shelf");
-        let [started, finished, ..] = &self.inputs;
         let has_started = !["", "Want"].contains(&shelf);
         let has_finished = shelf == "Read";
-        let dates = [(started, has_started), (finished, has_finished)];
-        let dates = dates.into_iter().filter(|(_, is_shown)| *is_shown);
+        let dates = [
+            ("started", TEXTS.started, has_started),
+            ("finished", TEXTS.finished, has_finished),
+        ];
+        let dates = dates.into_iter().filter(|(.., is_shown)| *is_shown);
         dates
-            .zip([TEXTS.started, TEXTS.finished])
-            .map(move |(((_, input), _), label)| labelled(theme, label, input.clone()))
+            .map(move |(name, label, _)| labelled(theme, label, self.input(name).clone()))
     }
 
     fn texts(
@@ -565,12 +539,12 @@ impl Details {
         theme: Theme,
         cx: &Context<LibraryView>,
     ) -> impl Iterator<Item = Div> {
-        let [.., notes, review] = &self.inputs;
-        let review = (!self.text("review").is_empty()).then_some(review);
-        [Some(notes), review]
+        let has_review = !self.text("review").is_empty();
+        [Some("notes"), has_review.then_some("review")]
             .into_iter()
             .flatten()
-            .map(move |(_, input)| {
+            .map(move |name| {
+                let input = self.input(name);
                 let field = input.read(cx);
                 let label = (!field.text().is_empty()).then(|| field.label());
                 let label = label.map(|it| {
@@ -609,14 +583,73 @@ impl Details {
     }
 }
 
+/// Icons in one row, of which the chosen one has its name beside it.
+pub fn shelf_buttons(
+    chosen: &str,
+    theme: Theme,
+    cx: &Context<LibraryView>,
+) -> Stateful<Div> {
+    let buttons = TEXTS.shelves().map(|(shelf, name, picture)| {
+        let is_chosen = chosen == shelf;
+        theme
+            .icon_button(shelf, name, picture, is_chosen)
+            .role(Role::RadioButton)
+            .on_click(cx.listener(move |view, _, window, cx| {
+                view.put_on(shelf, is_chosen, window, cx);
+            }))
+            .when(is_chosen, |button| button.child(name))
+    });
+    div()
+        .id("shelves")
+        .role(Role::RadioGroup)
+        .aria_label(TEXTS.shelf)
+        .pt_4()
+        .flex()
+        .justify_center()
+        .gap_1()
+        .children(buttons)
+}
+
+pub fn star_buttons(
+    rating: Option<i64>,
+    theme: Theme,
+    cx: &Context<LibraryView>,
+) -> Stateful<Div> {
+    let stars = (1..=5).map(|star| {
+        let is_same = rating == Some(star);
+        let change = json!({ "rating": (!is_same).then_some(star) });
+        let (picture, color) = match rating >= Some(star) {
+            true => (icon!("star-filled"), theme.accent),
+            false => (icon!("star"), theme.muted),
+        };
+        theme
+            .button(("star", star as usize), format!("{star}/5"), false)
+            .role(Role::RadioButton)
+            .aria_selected(is_same)
+            .px_1()
+            .on_click(cx.listener(move |view, _, window, cx| {
+                view.change(change.clone(), window, cx);
+            }))
+            .child(icon(picture, color))
+    });
+    div()
+        .id("rating")
+        .role(Role::RadioGroup)
+        .aria_label(TEXTS.rating)
+        .pt_1()
+        .flex()
+        .justify_center()
+        .children(stars)
+}
+
 /// A field whose text is in line with all else.
-fn quiet(input: Entity<Field>) -> Div {
+pub fn quiet(input: Entity<Field>) -> Div {
     div().mx(px(-10.0)).child(input)
 }
 
 pub fn labelled(theme: Theme, label: &'static str, value: impl IntoElement) -> Div {
     let label = div()
-        .w(px(104.0))
+        .w(px(LABEL_WIDTH))
         .flex_none()
         .text_color(theme.muted)
         .child(label);
@@ -645,6 +678,47 @@ pub fn time_text(time: i64) -> String {
     let time = Timestamp::from_millisecond(time).unwrap_or_default();
     let time = time.to_zoned_datetime(TimeZone::system());
     format!("{day}, {}", time.strftime("%H:%M"))
+}
+
+/// The value of a field that the user typed, or what is wrong with it.
+pub fn parse(name: &str, text: &str) -> Result<Value, String> {
+    let like = |text: &str, example: String| format!("{text}: {example}");
+    match (name, text.trim()) {
+        ("title", "") => Err(TEXTS.no_title.into()),
+        // Takes away the series of the catalogue.
+        ("series", "") => Ok("".into()),
+        (_, "") => Ok(Value::Null),
+        ("notes" | "review", _) => Ok(text.into()),
+        ("started" | "finished", text) => {
+            let now = Timestamp::now().as_millisecond();
+            let date = parse_date(text).map(Value::from);
+            date.ok_or_else(|| like(TEXTS.wrong_date, date_text(now)))
+        }
+        ("volume" | "year" | "pages", text) => {
+            let number = text.parse::<u32>().map(Value::from);
+            number.map_err(|_| TEXTS.wrong_number.into())
+        }
+        ("language", text) => {
+            let example = TEXTS.language_name(TEXTS.language).into();
+            let code = TEXTS.language_code(text).map(Value::from);
+            code.ok_or_else(|| like(TEXTS.wrong_language, example))
+        }
+        (_, text) => Ok(text.into()),
+    }
+}
+
+/// What was typed into the field for a list or tag, which is empty again afterwards.
+pub fn take_name(
+    input: &Entity<Field>,
+    field: fn(&str) -> (String, Value),
+    cx: &mut Context<LibraryView>,
+) -> Option<(String, Value)> {
+    let name = input.read(cx).text().trim().to_owned();
+    if name.is_empty() {
+        return None;
+    }
+    input.update(cx, |input, cx| input.clear(cx));
+    Some(field(&name))
 }
 
 fn parse_date(text: &str) -> Option<i64> {

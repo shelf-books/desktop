@@ -9,7 +9,6 @@ use crate::{
     places::Found,
     texts::TEXTS,
 };
-use anyhow::Result;
 use gpui::{Context, SharedString, Window};
 use library::{Change, Own, Reason, Shelf};
 use serde_json::json;
@@ -58,22 +57,18 @@ fn sentence(reason: &Reason) -> SharedString {
 }
 
 impl LibraryView {
-    /// Never suggests the chosen book again. It does not get into the library.
+    /// Never suggests the chosen books again. They do not get into the library.
     pub fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(item) = self.chosen.clone() else {
-            return;
-        };
-        let set = json!({ "dismissed": true });
-        let change = Change {
+        let set = json!({ "dismissed": true }).as_object().cloned();
+        let changes = self.items().into_iter().map(|item| Change {
             item,
-            set: set.as_object().cloned().unwrap_or_default(),
+            set: set.clone().unwrap_or_default(),
             time: None,
-        };
-        self.edit(window, cx, |library| -> Result<()> {
-            library.change(vec![change])
         });
+        let changes = changes.collect();
+        self.edit(window, cx, |library| library.change(changes));
         self.close_details(window, cx);
-        self.show_for_a_moment(Message::Dismissed, cx);
+        self.show_for_a_moment(Message::Undoable(TEXTS.dismissed.into()), cx);
     }
 }
 
