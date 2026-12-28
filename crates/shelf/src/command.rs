@@ -82,7 +82,7 @@ pub fn import(arguments: &[OsString]) -> Result<ExitCode> {
     if failed.is_empty() {
         return Ok(ExitCode::SUCCESS);
     }
-    eprintln!("Not added:\n{}", failed.join("\n"));
+    eprintln!("Could not be read:\n{}", failed.join("\n"));
     Ok(ExitCode::FAILURE)
 }
 
@@ -93,7 +93,7 @@ fn import_path(
     failed: &mut Vec<String>,
 ) -> Result<Vec<String>> {
     if path.join("metadata.db").is_file() {
-        return library.import_calibre(path, true, find);
+        return library.import_calibre(path, true, find, failed);
     }
     if has_ending(path, "csv") {
         return library.import_csv(path, find);

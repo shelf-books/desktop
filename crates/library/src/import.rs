@@ -69,11 +69,13 @@ struct CalibreBook {
 impl Library {
     /// Adds the books of a Calibre folder as one step for `undo` and returns them.
     /// Nothing in that folder changes. Without `copy` the files are used where they are.
+    /// `failed` gets the titles of books whose files cannot be read.
     pub fn import_calibre(
         &mut self,
         folder: &Path,
         copy: bool,
         find: Find,
+        failed: &mut Vec<String>,
     ) -> Result<Vec<String>> {
         let folder = folder.canonicalize()?;
         let calibre = Connection::open_with_flags(
@@ -91,6 +93,9 @@ impl Library {
         self.in_one_step(|library| {
             let books = books.into_iter().map(|book| {
                 let source = book.source(&folder, copy);
+                if source.is_none() && !book.files.is_empty() {
+                    failed.extend(text(&book.fields, "title").map(str::to_owned));
+                }
                 library.put(&mut known, book.fields, source, book.added, find)
             });
             books.collect()
