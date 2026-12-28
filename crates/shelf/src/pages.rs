@@ -3,12 +3,12 @@
 
 //! Breaks the text of a section into lines and those into pages. GPUI breaks text that
 //! runs from right to left wrongly, but puts each single line into the right order.
+//! PDFs and comics have pages of their own, here each is one piece.
 
 use crate::{
     covers,
     theme::{Colors, FONT, SERIF, Theme},
 };
-use anyhow::{Result, bail};
 use formats::{Align, Block, Book, Kind, Section, Style, Text};
 use gpui::{
     Bounds, Font, FontFallbacks, FontStyle, FontWeight, Pixels, Point, ShapedLine, Size,
@@ -106,6 +106,8 @@ pub enum Content {
     },
     Picture(String),
     Rule,
+    /// All of a page of a PDF or comic. Its block has the number of the page.
+    Page,
 }
 
 /// A section, ready to be drawn.
@@ -123,19 +125,15 @@ pub struct PageStyle {
     pub page: Size<Pixels>,
     /// How many pages are beside each other.
     pub columns: usize,
-}
-
-/// A book whose pages are made here. PDFs and comics have pages of their own.
-pub struct TextBook {
-    pub text: Text,
-    pub language: String,
-    pub right_to_left: bool,
+    pub gutter: Pixels,
+    /// See `shape`.
+    pub shape: Option<f32>,
 }
 
 /// Can be used on every thread.
 #[derive(Clone)]
 pub struct Typesetter {
-    pub book: Arc<TextBook>,
+    pub book: Arc<Book>,
     pub text_system: Arc<TextSystem>,
     pub svg: SvgRenderer,
     pub style: PageStyle,
@@ -165,23 +163,30 @@ struct Column {
     right_to_left: bool,
 }
 
-impl TextBook {
-    pub fn new(book: Book) -> Result<Self> {
-        let formats::Content::Text(text) = book.content else {
-            bail!("Shelf cannot show PDFs and comics yet");
-        };
-        Ok(Self {
-            text,
-            language: book.language,
-            right_to_left: book.right_to_left,
-        })
+/// None for PDFs and comics.
+pub fn text_of(book: &Book) -> Option<&Text> {
+    match &book.content {
+        formats::Content::Text(text) => Some(text),
+        formats::Content::Pages(_) => None,
     }
+}
+
+/// How wide a page is if it is one high. None for text, which fits into every page.
+pub fn shape(book: &Book) -> Option<f32> {
+    let formats::Content::Pages(pages) = &book.content else {
+        return None;
+    };
+    // The cover often has another shape than all other pages.
+    let size = pages.size(1).or_else(|_| pages.size(0));
+    let shape = size.map(|(width, height)| width / height).ok();
+    Some(shape.filter(|it| it.is_normal()).unwrap_or(2.0 / 3.0))
 }
 
 impl Typesetter {
     /// The first section from `number` on that can be read and has something to show.
     pub fn next(&self, number: usize) -> Option<Pages> {
-        let sections = number..self.book.text.sections.len();
+        let count = text_of(&self.book).map_or(1, |text| text.sections.len());
+        let sections = number..count;
         sections.into_iter().find_map(|number| self.pages(number))
     }
 
@@ -190,13 +195,32 @@ impl Typesetter {
     }
 
     fn pages(&self, number: usize) -> Option<Pages> {
-        let section = self.book.text.section(number).ok()?;
+        let section = match &self.book.content {
+            formats::Content::Text(text) => text.section(number).ok()?,
+            formats::Content::Pages(pages) => return Some(self.own_pages(pages.count())),
+        };
         let pages = Setting::new(self).pages(&section);
         (!pages.is_empty()).then_some(Pages {
             section,
             pages,
             style: self.style,
         })
+    }
+
+    fn own_pages(&self, count: usize) -> Pages {
+        let mut section = Section::default();
+        section.blocks = vec![Block::default(); count];
+        let page = |block| Piece {
+            block,
+            range: 0..0,
+            bounds: Bounds::new(Point::default(), self.style.page),
+            content: Content::Page,
+        };
+        Pages {
+            section,
+            pages: (0..count).map(|number| vec![page(number)]).collect(),
+            style: self.style,
+        }
     }
 }
 
@@ -365,7 +389,7 @@ impl<'a> Setting<'a> {
         width: f32,
     ) -> Option<Row> {
         let page = self.typesetter.style.page;
-        let bytes = self.typesetter.book.text.image(path);
+        let bytes = text_of(&self.typesetter.book)?.image(path);
         let natural =
             bytes.and_then(|it| covers::natural_size(&it, &self.typesetter.svg));
         let Ok(natural) = natural else {
@@ -928,7 +952,7 @@ mod tests {
         load_book_fonts(&text_system);
         let book = formats::open(text.into(), "book.txt").unwrap();
         Typesetter {
-            book: Arc::new(TextBook::new(book).unwrap()),
+            book: Arc::new(book),
             svg: SvgRenderer::new(Arc::new(()), text_system.clone()),
             text_system,
             style: PageStyle {
@@ -936,6 +960,8 @@ mod tests {
                 theme: Colors::Light.theme(),
                 page: size(px(width), px(200.0)),
                 columns: 1,
+                gutter: px(0.0),
+                shape: None,
             },
         }
     }

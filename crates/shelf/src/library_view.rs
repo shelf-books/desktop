@@ -8,7 +8,7 @@ use crate::{
     field::{Field, FieldEvent},
     folders::Folders,
     measure::Measurement,
-    pages::{Look, PageStyle, Typesetter},
+    pages::{self, Look, PageStyle, Typesetter},
     reader::{Reader, ReaderEvent, Request},
     settings::{OpenSettings, SettingsPage},
     texts::TEXTS,
@@ -309,10 +309,10 @@ impl LibraryView {
             let look = look.valid();
             let theme = look.colors.map_or(theme, Colors::theme);
             let opened = request.open(|book| Typesetter {
+                style: PageStyle::new(area, look, theme, pages::shape(&book)),
                 book: Arc::new(book),
                 text_system,
                 svg,
-                style: PageStyle::new(area, look, theme),
             });
             opened.map(|opened| (request, opened))
         };

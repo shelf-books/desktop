@@ -89,7 +89,7 @@ struct Run {
     counted: Range<usize>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Section {
     pub number: usize,
     pub blocks: Vec<Block>,
