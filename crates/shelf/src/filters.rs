@@ -35,6 +35,10 @@ pub enum Menu {
     List,
     /// For the new name of `Menus::list`.
     Name,
+    /// What to have a goal for.
+    Goals,
+    /// Of the goal for `Menus::list`.
+    Amount,
 }
 
 pub struct Menus {
@@ -102,7 +106,8 @@ impl LibraryView {
         cx: &mut Context<Self>,
     ) {
         self.menu.open = Some(menu);
-        if !matches!(menu, Menu::Books | Menu::List | Menu::Name) {
+        use Menu::{Amount, Books, Goals, List, Name};
+        if !matches!(menu, Books | List | Name | Goals | Amount) {
             self.menu.at = None;
         }
         self.menu.search.update(cx, |search, cx| search.clear(cx));
@@ -113,6 +118,7 @@ impl LibraryView {
                 self.menu.search.read(cx).focus.clone()
             }
             Menu::Name => self.menu.name.read(cx).focus.clone(),
+            Menu::Amount => self.statistics.amount.read(cx).focus.clone(),
             _ => self.menu.focus.clone(),
         };
         window.focus(&focus, cx);
@@ -193,7 +199,7 @@ impl LibraryView {
         let kinds: &[Kind] = match self.visit.is_catalogue() {
             true if page == Some(Kind::Series) || self.visit.is_for_you() => &[],
             true => &[Kind::Category, Kind::Tag, Kind::Language, Kind::Decade],
-            false => &Kind::ALL,
+            false => &Kind::FILTERS,
         };
         // A book has one language and series, but can have several tags and authors.
         let is_useful = |kind: &&Kind| {
@@ -490,6 +496,8 @@ impl LibraryView {
             Menu::Books => self.book_actions(theme, cx),
             Menu::List => self.list_actions(theme, cx),
             Menu::Name => vec![self.menu.name.clone().into_any_element()],
+            Menu::Goals => self.goal_choices(theme, cx),
+            Menu::Amount => self.amount_field(theme),
         }
     }
 
@@ -552,7 +560,7 @@ fn text_menu(
         .child(name)
 }
 
-fn choice(
+pub fn choice(
     id: impl Into<gpui::ElementId>,
     name: SharedString,
     count: Option<usize>,

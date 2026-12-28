@@ -491,6 +491,9 @@ impl LibraryView {
         if let Some(name) = name.as_ref().filter(|_| self.visit.place == list) {
             self.visit.place = library::list(name).0.into();
         }
+        if let Some(name) = &name {
+            self.rename_goal(&list, name, window, cx);
+        }
         self.edit(window, cx, move |library| {
             library.rename_list(&list, name.as_deref())
         });

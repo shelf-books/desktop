@@ -11,6 +11,7 @@ use crate::{
     library_view::{LibraryView, Message},
     recommendations::FOR_YOU,
     settings::text_button,
+    statistics::STATISTICS,
     texts::TEXTS,
     theme::{GAP, SERIF, Theme, icon},
 };
@@ -18,7 +19,7 @@ use gpui::{
     AnyElement, Context, Div, KeyDownEvent, Role, ScrollStrategy, SharedString, Stateful,
     Window, actions, div, prelude::*, px, relative, uniform_list,
 };
-use jiff::Timestamp;
+use jiff::{Timestamp, civil::Date};
 use library::{
     Change, Entry, Found, Kind, LENGTHS, Shelf, View, Wanted, author_of, matches,
 };
@@ -56,7 +57,7 @@ pub struct Visit {
     /// See `Book::is_on`. The name of a kind alone is the list of all its values.
     pub place: SharedString,
     /// Whether it shows the books of the whole catalogue.
-    is_whole: bool,
+    pub is_whole: bool,
     /// The number of the author or series in the catalogue, if it is known.
     pub id: Option<u32>,
     /// See `library::matches`.
@@ -220,11 +221,25 @@ pub fn label(kind: Kind, label: &str) -> SharedString {
             };
             format!("{range} {}", TEXTS.of_pages).into()
         }
+        Kind::Finished => period_name(label).into(),
+        Kind::Reading => format!("{}: {}", TEXTS.read, period_name(label)).into(),
         Kind::Rating => "★"
             .repeat(label.parse::<usize>().unwrap_or(0).min(5))
             .into(),
         _ => label.to_owned().into(),
     }
+}
+
+/// Such as `December 2026` for `2026-12`.
+fn period_name(value: &str) -> String {
+    if let Ok(day) = value.parse::<Date>() {
+        return day.strftime(TEXTS.date_format).to_string();
+    }
+    let month = value.split_once('-').and_then(|(year, month)| {
+        let month = month.parse::<usize>().ok()?.checked_sub(1)?;
+        Some(format!("{} {year}", TEXTS.months.get(month)?))
+    });
+    month.unwrap_or_else(|| value.into())
 }
 
 impl LibraryView {
@@ -259,6 +274,9 @@ impl LibraryView {
     }
 
     pub fn open_place(&mut self, place: SharedString, cx: &mut Context<Self>) {
+        if place == STATISTICS {
+            return self.open_statistics(cx);
+        }
         let view = self.views.iter().find(|view| view.item() == place.as_ref());
         if let Some(view) = view.cloned() {
             let visit = Visit {
@@ -729,22 +747,22 @@ fn progress(entry: &Entry, theme: Theme) -> Stateful<Div> {
         TEXTS.read.to_lowercase()
     );
     let share = entry.read as f32 / entry.count.max(1) as f32;
-    let bar = div()
-        .h_full()
-        .rounded_full()
-        .bg(theme.accent)
-        .w(relative(share));
-    div()
+    bar(share, theme)
+        .w(px(40.0))
+        .flex_none()
         .id("progress")
         .role(Role::ProgressIndicator)
         .aria_label(label)
-        .w(px(40.0))
+}
+
+pub fn bar(share: f32, theme: Theme) -> Div {
+    let done = div().h_full().rounded_full().bg(theme.accent);
+    div()
         .h(px(4.0))
-        .flex_none()
         .rounded_full()
         .overflow_hidden()
         .bg(theme.field)
-        .child(bar)
+        .child(done.w(relative(share.min(1.0))))
 }
 
 /// The picture of a kind in the sidebar and in suggestions.
@@ -757,7 +775,7 @@ pub fn picture(kind: Kind) -> &'static [u8] {
         Kind::Rating => icon!("star"),
         Kind::Shelf => icon!("bookmark"),
         Kind::Length => icon!("book-open"),
-        Kind::Finished => icon!("circle-check"),
+        Kind::Finished | Kind::Reading => icon!("circle-check"),
         Kind::Tag | Kind::Decade => icon!("tag"),
     }
 }

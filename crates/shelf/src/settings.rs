@@ -20,7 +20,7 @@ use gpui::{
     actions, div, point, prelude::*, px, size,
 };
 use jiff::ZonedDateTime;
-use library::{Find, Library, Sort, replace_file};
+use library::{Find, Goals, Library, Sort, replace_file};
 use serde::{Deserialize, Serialize};
 use std::{
     cell::Cell,
@@ -68,6 +68,7 @@ pub struct Settings {
     pub sides: Sides,
     /// Of the table.
     pub columns: Vec<Column>,
+    pub goals: Goals,
     pub left: Left,
 }
 
@@ -117,6 +118,7 @@ impl Default for Settings {
             shared_folder: None,
             sides: Sides::default(),
             columns: vec![Column::Title, Column::Author, Column::Shelf, Column::Added],
+            goals: Goals::new(),
             left: Left::default(),
         }
     }

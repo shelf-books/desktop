@@ -14,6 +14,7 @@ mod notes;
 mod offline;
 mod recommend;
 mod shelf;
+mod statistics;
 mod views;
 
 pub use about::{About, Tag, tag};
@@ -23,8 +24,9 @@ pub use files::{Cover, Find, find_books, replace_file};
 pub use notes::{Note, NoteKind, markdown};
 pub use recommend::{Own, Reason, Suggestion};
 pub use shelf::{
-    Book, Kind, LENGTHS, Order, Shelf, Sort, Value as Entry, matches, plain,
+    Book, Kind, LENGTHS, Order, Reading, Shelf, Sort, Value as Entry, matches, plain,
 };
+pub use statistics::{Day, Goal, Goals, PAGES_A_DAY, Part, Statistics};
 pub use sync::{Change, Store, device_id};
 pub use views::View;
 
@@ -94,7 +96,7 @@ impl Library {
         let same = self.same()?;
         let fields = [
             "title", "author", "shelf", "added", "language", "rating", "series",
-            "volume", "year", "pages", "file", "finished",
+            "volume", "year", "pages", "file", "finished", "started",
         ];
         let (path, device) = (&self.path, &self.device);
         let read = |field| sorted(&Store::open(path, device)?, field);
@@ -105,7 +107,7 @@ impl Library {
             (found, abouts)
         });
         let mut values = found.into_iter().collect::<Result<Vec<_>>>()?;
-        let (titles, others) = values.split_first_mut().expect("there are twelve");
+        let (titles, others) = values.split_first_mut().expect("there are thirteen");
         let [
             authors,
             shelves,
@@ -118,9 +120,10 @@ impl Library {
             pages,
             files,
             finished,
+            started,
         ] = others
         else {
-            unreachable!("there are twelve")
+            unreachable!("there are thirteen")
         };
         let (mut abouts, tags) = (abouts?.into_iter().peekable(), self.tags()?);
         // Many books share few tags.
@@ -142,14 +145,28 @@ impl Library {
         }
 
         let mut earlier = HashMap::<_, Vec<_>>::new();
-        for (item, field, _) in self.store.fields("read:")? {
-            let time = field["read:".len()..].parse::<i64>().unwrap_or(0);
-            earlier.entry(item).or_default().push(time);
+        for (item, field, started) in self.store.fields("read:")? {
+            let Ok(finished) = field["read:".len()..].parse::<i64>() else {
+                continue;
+            };
+            let started = started.as_i64().unwrap_or(0);
+            earlier.entry(item).or_default().push((started, finished));
         }
         let zone = TimeZone::system();
-        let year = |time: i64| {
-            let time = Timestamp::from_millisecond(time).ok()?;
-            Some(zone.to_datetime(time).year())
+        let today = ZonedDateTime::now().date();
+        let day = |time: i64| {
+            let time = Timestamp::from_millisecond(time)
+                .ok()
+                .filter(|_| time > 0)?;
+            Some(zone.to_datetime(time).date())
+        };
+        let reading = |(started, finished): (i64, i64)| {
+            let ended = day(finished).unwrap_or(today);
+            Some(Reading {
+                started: day(started).or(day(finished))?.min(ended),
+                ended,
+                is_finished: finished > 0,
+            })
         };
 
         let mut books = Vec::new();
@@ -176,19 +193,17 @@ impl Library {
                 }
             }
             let finished = take(finished, &item).as_i64().unwrap_or(0);
-            let reads = earlier
-                .remove(&item)
-                .into_iter()
-                .flatten()
-                .chain([finished]);
-            let years = reads.filter(|time| *time > 0).filter_map(year);
-            let mut years: Vec<_> = years.collect();
-            years.sort_unstable();
-            years.dedup();
+            let shelf = into_text(take(shelves, &item));
+            let started = take(started, &item).as_i64().unwrap_or(0);
+            let has_last = shelf == "Reading" || finished > 0;
+            let last = has_last.then_some((started, finished));
+            let earlier = earlier.remove(&item).into_iter().flatten().chain(last);
+            let mut readings: Vec<_> = earlier.filter_map(reading).collect();
+            readings.sort_unstable();
             books.push(Book {
                 title: into_text(title),
                 author: into_text(take(authors, &item)),
-                shelf: into_text(take(shelves, &item)),
+                shelf,
                 added: take(added, &item).as_i64().unwrap_or(0),
                 lists: lists.remove(&item).unwrap_or_default(),
                 language: into_text(take(languages, &item)),
@@ -198,7 +213,7 @@ impl Library {
                 volume,
                 tags,
                 finished,
-                years_read: years,
+                readings,
                 year: published,
                 pages,
                 description: about.description,

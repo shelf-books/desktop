@@ -7,6 +7,11 @@ What changed for people who use Shelf for desktop.
 - **Notes**: all highlights, notes and bookmarks of all books in one place. Search them,
   filter them by colour, open the page they are on, and export those of one or all books as
   Markdown, for example for Obsidian.
+- **Statistics**: books, pages, categories, authors, languages and ratings of a year, and
+  a calendar of all reading days. A click on a figure shows the books behind it.
+- **Goals** for pages a day and books a year, also for a category or a list.
+- **Year in review**: a year of reading on one picture, to save and share.
+- **Covers** no longer stay half grey if they are shown while they are saved.
 - **Windows**: settings and the files for Shelf for Android are also saved while another
   program, such as a virus scanner, reads them.
 - **Footnotes** open beside the place that mentions them, without leaving the page.

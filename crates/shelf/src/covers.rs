@@ -9,7 +9,7 @@ use image::{
     DynamicImage, Frame, ImageFormat, ImageReader, RgbaImage, codecs::jpeg::JpegEncoder,
     imageops::FilterType,
 };
-use library::{Catalogue, Library};
+use library::{Catalogue, Library, replace_file};
 use std::{
     fs,
     hash::{DefaultHasher, Hash, Hasher},
@@ -61,8 +61,11 @@ impl Covers {
             Some(cover) => cover,
             None => {
                 let cover = self.find(item, language)?;
-                let file = fs::File::create(&path)?;
-                cover.write_with_encoder(JpegEncoder::new_with_quality(file, 90))?;
+                let mut bytes = Vec::new();
+                let encoder = JpegEncoder::new_with_quality(&mut bytes, 90);
+                cover.write_with_encoder(encoder)?;
+                // Another thread can read it meanwhile.
+                replace_file(&path, &bytes)?;
                 cover
             }
         };
@@ -123,7 +126,7 @@ pub fn rendered(picture: DynamicImage) -> Arc<RenderImage> {
 }
 
 /// GPUI wants blue first.
-fn swap_red_and_blue(pixels: &mut RgbaImage) {
+pub fn swap_red_and_blue(pixels: &mut RgbaImage) {
     pixels.pixels_mut().for_each(|pixel| pixel.0.swap(0, 2));
 }
 
@@ -169,12 +172,16 @@ pub fn limited(size: Size<f32>) -> Size<DevicePixels> {
     size.map(|side| DevicePixels((side * scale.min(1.0)).round().max(1.0) as i32))
 }
 
-pub fn png(bytes: &[u8], svg: &SvgRenderer) -> Result<Vec<u8>> {
-    let picture = picture(bytes, limited(natural_size(bytes, svg)?), svg)?;
+/// Still with blue first.
+pub fn pixels(picture: &RenderImage) -> Result<RgbaImage> {
     let size = picture.size(0).map(|side| i32::from(side) as u32);
     let pixels = picture.as_bytes(0).context("no picture")?.to_vec();
-    let mut pixels =
-        RgbaImage::from_raw(size.width, size.height, pixels).context("wrong size")?;
+    RgbaImage::from_raw(size.width, size.height, pixels).context("wrong size")
+}
+
+pub fn png(bytes: &[u8], svg: &SvgRenderer) -> Result<Vec<u8>> {
+    let picture = picture(bytes, limited(natural_size(bytes, svg)?), svg)?;
+    let mut pixels = pixels(&picture)?;
     swap_red_and_blue(&mut pixels);
     let mut file = Cursor::new(Vec::new());
     pixels.write_to(&mut file, ImageFormat::Png)?;

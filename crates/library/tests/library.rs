@@ -1,9 +1,11 @@
 // Copyright the Shelf contributors
 // SPDX-License-Identifier: MIT
 
+use jiff::{civil::Date, tz::TimeZone};
 use library::{
-    About, Change, Cover, FileState, Found, Kind, Library, Order, Sort, Store, Tag, View,
-    find_books, list, markdown, matches, new_item, replace_file,
+    About, Change, Cover, FileState, Found, Kind, Library, Order, PAGES_A_DAY, Sort,
+    Statistics, Store, Tag, View, find_books, list, markdown, matches, new_item,
+    replace_file,
 };
 use rusqlite::Connection;
 use serde_json::{Map, Value, json};
@@ -1055,4 +1057,78 @@ fn collects_and_exports_notes() {
         "# Walden\n\nThoreau\n\nSlow.\n\n## Economy\n\n> two\n> lines (13 %)\n\nMine\n\
          \n- here (30 %)\n\n> later (50 %)\n"
     );
+}
+
+#[test]
+fn counts_what_was_read() {
+    let (_folder, mut library) = new_library();
+    let time = |day: &str| {
+        let day = day.parse::<Date>().unwrap().at(12, 0, 0, 0);
+        let zone = TimeZone::system();
+        json!(zone.to_timestamp(day).unwrap().as_millisecond())
+    };
+    let read = |started: &str, finished: &str| {
+        json!({ "title": "Read", "author": "Ende", "shelf": "Read", "rating": 4,
+            "tag:fantasy": "Fantasy",
+            "started": time(started), "finished": time(finished) })
+    };
+    let mut twice = read("2026-03-05", "2026-03-10");
+    let earlier = time("2026-03-05").to_string();
+    twice[format!("read:{earlier}")] = time("2025-12-30");
+    twice["rating"] = 5.into();
+    set(&mut library, "work:1", twice);
+    set(&mut library, "work:2", read("2026-02-27", "2026-03-01"));
+    let undated = json!({ "title": "Read", "shelf": "Read" });
+    set(&mut library, "work:3", undated);
+    let now =
+        json!({ "title": "Now", "shelf": "Reading", "started": time("2026-04-01") });
+    set(&mut library, "work:4", now);
+
+    let pages = [
+        ("2026-03-01", 30),
+        ("2026-03-02", 9),
+        ("2025-12-31", 5),
+        ("x", 1),
+    ];
+    let pages = pages.map(|(day, pages)| (day.into(), pages)).into();
+    let shelf = library.shelf(Order::Added).unwrap();
+    let goals = [("", 12), ("tag:fantasy", 4), (PAGES_A_DAY, 20)];
+    let goals = goals.map(|(place, amount)| (place.into(), amount)).into();
+    let today = "2026-03-02".parse().unwrap();
+    let of = |year| Statistics::new(&shelf, &pages, year, &goals, today);
+
+    let year = of(Some(2026));
+    assert_eq!(year.years, [2026, 2025]);
+    assert_eq!((year.pages, year.books.len()), (39, 2));
+    // The 1st, 2nd, 5th and 10th of March.
+    assert_eq!((year.reading_days, year.rating), (4, Some(4.5)));
+    assert_eq!(year.best(&shelf)[0].item, "work:1");
+    let march = &year.parts[2];
+    assert_eq!((march.pages, march.finished, march.open), (39, 2, 2));
+    assert_eq!(year.days.len(), 365);
+    let march_5 = &year.days[31 + 28 + 4];
+    assert_eq!(march_5.open, 1, "both readings are of the same book");
+    let goals = year.goals.iter().map(|it| (it.done, it.ahead, it.reached));
+    assert_eq!(goals.collect::<Vec<_>>(), [(2, 0, 0), (9, 0, 1), (2, 2, 0)]);
+
+    let all = of(None);
+    assert_eq!((all.pages, all.books.len(), all.reading_days), (44, 3, 5));
+    assert_eq!(all.parts.len(), 2);
+    assert!(all.days.is_empty());
+
+    // Every figure leads to as many books as it says.
+    let count = |place: String| {
+        let books = shelf.books.iter();
+        books.filter(|book| book.is_on(&place)).count()
+    };
+    for part in year.parts.iter().chain(&all.parts) {
+        assert_eq!(count(Kind::Finished.place(&part.value)), part.finished);
+        assert_eq!(count(Kind::Reading.place(&part.value)), part.open);
+    }
+    for day in &year.days {
+        assert_eq!(count(Kind::Reading.place(&day.date.to_string())), day.open);
+    }
+    for wrong in ["", "2026-13", "2026-02-30", "2026-12-271"] {
+        assert_eq!(count(Kind::Finished.place(wrong)), 0);
+    }
 }

@@ -54,7 +54,8 @@ impl LibraryView {
             false => sides.left.clamp(*LEFT.start(), *LEFT.end()),
         };
         let has_right = self.details.is_some() || self.several.is_some();
-        if !has_right || self.settings.is_open || self.is_book_open {
+        let is_whole = self.is_book_open || self.visit.is_statistics();
+        if !has_right || self.settings.is_open || is_whole {
             return (left, 0.0);
         }
         let room = f32::from(window.viewport_size().width) - left - MIDDLE;
