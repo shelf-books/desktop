@@ -465,6 +465,27 @@ impl Library {
         Ok(())
     }
 
+    /// Where the books of another library are, and its chosen covers.
+    pub(crate) fn take_files(&self, other: &Library) -> Result<()> {
+        let index = other.path.with_extension("files");
+        let index = index
+            .to_str()
+            .context("The name of the folder is not text")?;
+        self.files.execute("ATTACH ? AS other", [index])?;
+        self.files.execute_batch(
+            "INSERT OR IGNORE INTO files SELECT * FROM other.files; DETACH other;",
+        )?;
+        if !other.covers.exists() {
+            return Ok(());
+        }
+        fs::create_dir_all(&self.covers)?;
+        for picture in fs::read_dir(&other.covers)? {
+            let picture = picture?;
+            fs::copy(picture.path(), self.covers.join(picture.file_name()))?;
+        }
+        Ok(())
+    }
+
     fn located(&self, hash: &str) -> Result<Option<PathBuf>> {
         let mut statement = self
             .files

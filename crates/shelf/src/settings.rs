@@ -99,7 +99,7 @@ pub struct SettingsPage {
     pub is_online: Arc<AtomicBool>,
     pub download: Option<Download>,
     /// Has a library and a thread of its own, because an exchange can take seconds.
-    syncer: Option<Librarian>,
+    pub syncer: Option<Librarian>,
     next_sync: Task<()>,
     last_sync: Option<Sync>,
 }
@@ -227,7 +227,7 @@ impl LibraryView {
     }
 
     /// So they are looked for again.
-    fn forget_missing_covers(&mut self) {
+    pub fn forget_missing_covers(&mut self) {
         let is_found = |picture: &mut Picture| !matches!(picture, Picture::Missing);
         self.pictures.retain(|_, picture| is_found(picture));
     }

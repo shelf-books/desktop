@@ -21,8 +21,8 @@ There is no release yet. What the first one will have:
 - **Command line**: `shelf-books import`, `export` and `check` add books, also from Calibre,
   Goodreads and StoryGraph, write them to CSV or JSON, and find missing or broken files.
 - **Covers** come from the book, else from [shlf.bid](https://shlf.bid).
-- **Sync**: pair phones by a QR code. Books, covers, notes and reading progress then stay the
-  same on all of them while Shelf is open.
+- **Sync**: pair phones by a QR code and computers by typing it. Books, covers, notes and
+  reading progress then stay the same on all of them while Shelf is open.
 - **Settings**: folder of the books, light or dark, a switch for looking up books and covers,
   import from Calibre, Goodreads and StoryGraph, export as CSV or JSON, and a folder shared
   with Shelf for Android.

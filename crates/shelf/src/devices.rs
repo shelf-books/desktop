@@ -5,18 +5,22 @@
 
 use crate::{
     details::time_text,
+    field::{Field, FieldEvent},
     folders::Folders,
-    library_view::LibraryView,
+    library_view::{Librarian, LibraryView},
     reader::Reader,
     settings::{DEVICES_SECTION, link, note, row, section, text_button},
     texts::TEXTS,
     theme::Theme,
 };
-use anyhow::{Error, Result};
-use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+use anyhow::{Context as _, Error, Result, ensure};
+use futures::{
+    channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded},
+    executor::block_on,
+};
 use gpui::{
-    Bounds, Context, Div, FontWeight, Role, SharedString, Stateful, Task, Window, black,
-    canvas, div, fill, point, prelude::*, px, size, white,
+    Bounds, Context, Div, Entity, FontWeight, Role, SharedString, Stateful, Task, Window,
+    black, canvas, div, fill, point, prelude::*, px, size, white,
 };
 use qrcode::QrCode;
 use std::{
@@ -43,7 +47,6 @@ const MODULE: f32 = 6.0;
 const QUIET: usize = 4;
 
 /// What the page shows about other devices.
-#[derive(Default)]
 pub struct Devices {
     pub link: Link,
     pub has_started: bool,
@@ -52,6 +55,33 @@ pub struct Devices {
     pairing: Option<Pairing>,
     /// Why nothing was paired.
     problem: Option<SharedString>,
+    /// Of another computer.
+    code: Entity<Field>,
+}
+
+impl Devices {
+    pub fn new(window: &mut Window, cx: &mut Context<LibraryView>) -> Devices {
+        let code = cx.new(|cx| {
+            let (label, hint) = (TEXTS.other_code, "XXXX-XXXX-XXXX");
+            Field::new(label, hint, Role::TextInput, window, cx)
+        });
+        cx.subscribe_in(&code, window, |view, code, event, window, cx| {
+            // It is also done when the focus leaves it.
+            let is_used = code.read(cx).focus.is_focused(window);
+            if is_used && matches!(event, FieldEvent::Done) {
+                view.join_computer(window, cx);
+            }
+        })
+        .detach();
+        Devices {
+            link: Link::default(),
+            has_started: false,
+            paired: None,
+            pairing: None,
+            problem: None,
+            code,
+        }
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -67,6 +97,8 @@ struct Pairing {
     /// None while the code is made.
     code: Option<String>,
     guest: Option<(String, mpsc::Sender<bool>)>,
+    /// Whether it uses the code of another computer.
+    is_joining: bool,
     _events: Task<()>,
 }
 
@@ -75,6 +107,8 @@ enum Event {
     Changed,
     /// The cover or file of this book.
     Arrived(String),
+    /// This computer has another library now.
+    Joined,
     Failed(Error),
 }
 
@@ -93,9 +127,10 @@ pub struct Link(Arc<OnceLock<Open>>);
 struct Open {
     sync: Sync,
     folders: Folders,
-    library: String,
+    /// The id. It changes when this computer joins another one.
+    library: Mutex<String>,
     events: UnboundedSender<Event>,
-    /// Held while a code is valid, so there is only one.
+    /// Held while this computer pairs, so it does so only once.
     offering: Mutex<()>,
     has_paired: mpsc::Sender<()>,
     /// Wakes the threads that fetch covers and books.
@@ -116,7 +151,7 @@ impl Link {
 
     fn run(&self, folders: Folders, events: &UnboundedSender<Event>) -> Result<()> {
         let library = folders.open()?;
-        let mut have = library.store.have()?;
+        let mut followed = (library.id().to_owned(), library.store.have()?);
         let sync = Sync::open(&folders.data, &computer_name())?;
         let own = folders.clone();
         sync.find_files_with(move |hash| own.open().ok()?.find_file(hash).ok()?);
@@ -127,7 +162,7 @@ impl Link {
         let open = self.0.get_or_init(|| Open {
             sync,
             folders,
-            library: library.id().into(),
+            library: Mutex::new(library.id().into()),
             events: events.clone(),
             offering: Mutex::default(),
             has_paired,
@@ -150,7 +185,7 @@ impl Link {
 
         let mut known = None;
         loop {
-            match open.follow(&mut known, &mut have, &paired) {
+            match open.follow(&mut known, &mut followed, &paired) {
                 Err(error) if is(&error, sync::Error::Cancelled) => return Ok(()),
                 Err(error) => {
                     open.tell(Event::Failed(error));
@@ -240,7 +275,7 @@ impl Open {
     fn follow(
         &self,
         known: &mut Option<Vec<Paired>>,
-        have: &mut Have,
+        (followed, have): &mut (String, Have),
         has_paired: &mpsc::Receiver<()>,
     ) -> Result<()> {
         let devices = self.paired()?;
@@ -260,10 +295,14 @@ impl Open {
         }
 
         self.sync.start()?;
+        let library = lock(&self.library).clone();
+        if library != *followed {
+            (*followed, *have) = (library, Have::new());
+        }
         let mut has_changed = false;
         let mut wait = WAIT;
         loop {
-            let (changes, next) = self.sync.changes(&self.library, have.clone(), wait)?;
+            let (changes, next) = self.sync.changes(followed, have.clone(), wait)?;
             *have = next;
             if changes.is_empty() {
                 break;
@@ -285,18 +324,13 @@ impl Open {
     /// Whoever pairs nothing contacts nobody.
     fn wait_for_pairing(&self, has_paired: &mpsc::Receiver<()>) -> Result<()> {
         // `stop` would end a code that is shown.
-        let offering = self.offering();
+        let offering = lock(&self.offering);
         if self.sync.devices()?.is_empty() {
             self.sync.stop();
             drop(offering);
             has_paired.recv()?;
         }
         Ok(())
-    }
-
-    fn offering(&self) -> MutexGuard<'_, ()> {
-        let offering = self.offering.lock();
-        offering.expect("no thread panics while it offers")
     }
 
     fn paired(&self) -> Result<Vec<Paired>> {
@@ -314,7 +348,7 @@ impl Open {
     }
 
     fn offer(&self, events: &UnboundedSender<Offer>) -> Result<()> {
-        let _offering = self.offering();
+        let _offering = lock(&self.offering);
         let show = |code: &str| {
             let is_wanted = events.unbounded_send(Offer::Code(code.into())).is_ok();
             // It was cancelled before there was something to cancel.
@@ -328,7 +362,7 @@ impl Open {
                 .unbounded_send(Offer::Guest(name.into(), sender))
                 .ok();
             let library = sync::Library {
-                id: self.library.clone(),
+                id: lock(&self.library).clone(),
                 name: "Shelf".into(),
                 right: Right::Work,
             };
@@ -337,9 +371,52 @@ impl Open {
             is_allowed.then_some(library).into_iter().collect()
         };
         self.sync.offer(show, choose)?;
+        self.tell_paired()
+    }
 
+    fn tell_paired(&self) -> Result<()> {
         self.tell(Event::Paired(self.paired()?));
         self.has_paired.send(())?;
+        Ok(())
+    }
+
+    /// Pairs by the code of another computer. Its library becomes the one of this
+    /// computer too, with the books of both.
+    fn join(
+        &self,
+        code: &str,
+        librarian: &Librarian,
+        events: &UnboundedSender<Offer>,
+    ) -> Result<()> {
+        let _offering = lock(&self.offering);
+        // It was cancelled before there was something to cancel.
+        ensure!(!events.is_closed(), sync::Error::Cancelled);
+        let (_, libraries) = self.sync.pair(code)?;
+        if let Err(error) = self.move_to(libraries, librarian) {
+            for device in self.sync.devices()? {
+                self.sync.remove(&device.id)?;
+            }
+            return Err(error);
+        }
+        self.tell(Event::Joined);
+        self.tell_paired()
+    }
+
+    fn move_to(
+        &self,
+        libraries: Vec<sync::Library>,
+        librarian: &Librarian,
+    ) -> Result<()> {
+        let shared = libraries.into_iter().next().context(TEXTS.refused)?;
+        let (id, folders) = (shared.id.clone(), self.folders.clone());
+        // On the thread of the library, so no change of the user is lost.
+        block_on(librarian.ask(move |library| {
+            if library.id() != id {
+                *library = folders.join(&id, library)?;
+            }
+            Ok(())
+        }))?;
+        *lock(&self.library) = shared.id;
         Ok(())
     }
 
@@ -385,6 +462,12 @@ impl Open {
     }
 }
 
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .expect("no thread panics while it holds a lock")
+}
+
 fn is(error: &Error, word: sync::Error) -> bool {
     error.downcast_ref() == Some(&word)
 }
@@ -421,6 +504,13 @@ impl LibraryView {
             Event::Paired(paired) => self.devices.paired = Some(paired),
             Event::Changed => self.show_changes(window, cx),
             Event::Arrived(book) => self.load_covers_again(&book, window, cx),
+            Event::Joined => {
+                // It still has the library from before.
+                self.settings.syncer = None;
+                self.forget_missing_covers();
+                self.open_covers(window, cx);
+                self.show_changes(window, cx);
+            }
             Event::Failed(error) => self.fail(&error, cx),
         }
         cx.notify();
@@ -435,9 +525,31 @@ impl LibraryView {
     }
 
     fn pair_device(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_pairing(false, Open::offer, window, cx);
+    }
+
+    fn join_computer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let code = self.devices.code.read(cx).text().to_owned();
+        if code.trim().is_empty() || self.devices.pairing.is_some() {
+            return;
+        }
+        let librarian = self.librarian.clone();
+        let join = move |open: &Open, events: &_| open.join(&code, &librarian, events);
+        self.start_pairing(true, join, window, cx);
+        // The field that had it is gone.
+        window.focus(&self.settings.focus, cx);
+    }
+
+    fn start_pairing(
+        &mut self,
+        is_joining: bool,
+        pair: impl FnOnce(&Open, &UnboundedSender<Offer>) -> Result<()> + Send + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (sender, mut events) = unbounded();
         self.devices.link.spawn(move |open| {
-            let result = open.offer(&sender);
+            let result = pair(open, &sender);
             sender.unbounded_send(Offer::Ended(result)).ok();
         });
         let events = cx.spawn_in(window, async move |view, cx| {
@@ -449,6 +561,7 @@ impl LibraryView {
         self.devices.pairing = Some(Pairing {
             code: None,
             guest: None,
+            is_joining,
             _events: events,
         });
         cx.notify();
@@ -462,8 +575,14 @@ impl LibraryView {
             Offer::Code(code) => pairing.code = Some(code),
             Offer::Guest(name, answer) => pairing.guest = Some((name, answer)),
             Offer::Ended(result) => {
+                let is_joining = pairing.is_joining;
                 self.devices.pairing = None;
+                if result.is_ok() {
+                    self.devices.code.update(cx, Field::clear);
+                }
                 let problem = result.err().map(|error| match error.downcast_ref() {
+                    Some(sync::Error::WrongCode) if is_joining => TEXTS.wrong_code.into(),
+                    Some(sync::Error::Refused) if is_joining => TEXTS.refused.into(),
                     Some(sync::Error::WrongCode) => TEXTS.code_ended.into(),
                     Some(sync::Error::Offline) => TEXTS.device_gone.into(),
                     _ => format!("{}: {error:#}", TEXTS.failed).into(),
@@ -492,12 +611,17 @@ impl LibraryView {
     /// Also refuses the device that asks. Returns false if there was nothing to cancel.
     pub fn cancel_pairing(&mut self, cx: &mut Context<Self>) -> bool {
         self.devices.problem = None;
-        let is_pairing = self.devices.pairing.take().is_some();
-        if let Some(open) = self.devices.link.0.get().filter(|_| is_pairing) {
-            open.sync.cancel_offer();
-            cx.notify();
+        let Some(pairing) = self.devices.pairing.take() else {
+            return false;
+        };
+        cx.notify();
+        match self.devices.link.0.get() {
+            // Nothing else is connected, because only a computer without devices joins.
+            Some(open) if pairing.is_joining => open.sync.stop(),
+            Some(open) => open.sync.cancel_offer(),
+            None => {}
         }
-        is_pairing
+        true
     }
 
     fn remove_device(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -531,13 +655,33 @@ impl LibraryView {
             }),
         };
         let problem = devices.problem.clone();
+        let count = devices.paired.as_ref().map(Vec::len);
+        let join = match count.filter(|_| devices.pairing.is_none()) {
+            Some(0) => Some(self.join_form(theme, cx)),
+            Some(_) => Some(div().child(note(theme, TEXTS.join_from_there))),
+            None => None,
+        };
         let iroh = link(theme, "https://www.iroh.computer");
         section(TEXTS.devices)
             .children(paired)
             .children(problem.map(|it| note(theme, it).role(Role::Alert)))
             .children(pairing)
+            .children(join.map(|it| it.pb_2()))
             .child(note(theme, TEXTS.devices_note))
             .child(div().flex().ml(px(-10.0)).child(iroh))
+    }
+
+    fn join_form(&self, theme: Theme, cx: &Context<Self>) -> Div {
+        let join = text_button(theme, "join", TEXTS.join);
+        let join = join.on_click(cx.listener(|view, _, window, cx| {
+            view.join_computer(window, cx);
+        }));
+        let code = div().w(px(200.0)).rounded_md().bg(theme.side);
+        let code = code.child(self.devices.code.clone());
+        let form = div().flex().items_center().gap_2().py_2();
+        div()
+            .child(note(theme, TEXTS.join_help))
+            .child(form.child(code).child(join))
     }
 }
 
@@ -563,6 +707,11 @@ impl Pairing {
             let question = note(theme, question).role(Role::Alert);
             let question = question.text_color(theme.text).py_2();
             return div().child(question).child(buttons.child(allow));
+        }
+
+        if self.is_joining {
+            let help = note(theme, TEXTS.joining).text_color(theme.text);
+            return div().child(help.role(Role::Status).py_2()).child(buttons);
         }
 
         let code = self.code.as_ref().map(|code| {
@@ -781,6 +930,110 @@ mod tests {
         cx.run_until_parked();
         assert!(view.read_with(cx, |view, _| view.shown.len() == 1));
         assert!(library(&view, cx).store.item("book:8").unwrap().is_empty());
+    }
+
+    /// Another computer with one book, which shows a code and gives this answer.
+    fn other_computer(is_allowed: bool) -> (Phone, String, JoinHandle<Result<()>>) {
+        let other = Phone::new();
+        // It once had a book that the window has.
+        let books = [
+            ("book:7", json!({ "title": "Emma" })),
+            ("book:0", json!({ "title": "Momo", "removed": true })),
+        ];
+        let books = books.map(|(item, set)| Change {
+            item: item.into(),
+            set: set.as_object().unwrap().clone(),
+            time: None,
+        });
+        other.sync.set(OTHER, books.into()).unwrap();
+        let (sender, code) = mpsc::channel();
+        let sync = other.sync.clone();
+        let library = sync::Library {
+            id: OTHER.into(),
+            name: "Shelf".into(),
+            right: Right::Work,
+        };
+        let offer = thread::spawn(move || {
+            let show = |code: &str| sender.send(code.to_owned()).unwrap();
+            sync.offer(show, |_| {
+                is_allowed.then_some(library).into_iter().collect()
+            })
+        });
+        (other, code.recv().unwrap(), offer)
+    }
+
+    const OTHER: &str = "0f";
+
+    #[gpui::test]
+    fn joins_another_computer_by_its_code(cx: &mut TestAppContext) {
+        let (_folder, view, mut cx) = open(["Momo"], cx);
+        let cx = &mut cx;
+        wait(&view, cx, |view| count(view) == Some(0));
+        let (other, code, offer) = other_computer(true);
+        cx.simulate_keystrokes(secondary!(","));
+        cx.simulate_keystrokes(&["tab"; 12].join(" "));
+        cx.simulate_input(&code.to_lowercase());
+        cx.simulate_keystrokes("enter");
+
+        wait(&view, cx, |view| {
+            count(view) == Some(1) && view.devices.pairing.is_none()
+        });
+        offer.join().unwrap().unwrap();
+        wait(&view, cx, |view| view.shown.len() == 2);
+        assert_eq!(library(&view, cx).id(), OTHER);
+        other.hears(OTHER, "author", &json!("Ende"));
+
+        // Later changes go both ways too.
+        cx.simulate_keystrokes("escape down");
+        wait(&view, cx, |view| view.details.is_some());
+        cx.simulate_keystrokes("delete");
+        other.hears(OTHER, "removed", &json!(true));
+        let dune = json!({ "title": "Dune" }).as_object().unwrap().clone();
+        let (item, time) = ("book:8".into(), None);
+        let dune = vec![Change {
+            item,
+            set: dune,
+            time,
+        }];
+        other.sync.set(OTHER, dune).unwrap();
+        wait(&view, cx, |view| view.shown.len() == 2);
+    }
+
+    #[gpui::test]
+    fn keeps_its_library_if_it_joins_nobody(cx: &mut TestAppContext) {
+        let (_folder, view, mut cx) = open(["Momo"], cx);
+        let cx = &mut cx;
+        wait(&view, cx, |view| count(view) == Some(0));
+        let id = library(&view, cx).id().to_owned();
+        let join = |code: &str, cx: &mut Cx| {
+            let field = view.read_with(cx, |view, _| view.devices.code.clone());
+            field.update(cx, |field, cx| {
+                field.clear(cx);
+                field.type_text(code, cx);
+            });
+            view.update_in(cx, LibraryView::join_computer);
+        };
+        let problem = |view: &LibraryView| view.devices.problem.clone();
+
+        join("wrong", cx);
+        wait(&view, cx, |view| {
+            problem(view) == Some(TEXTS.wrong_code.into())
+        });
+        let (_other, code, offer) = other_computer(false);
+        join(&code, cx);
+        wait(&view, cx, |view| {
+            problem(view) == Some(TEXTS.refused.into())
+        });
+        assert_eq!(error(offer.join().unwrap()), sync::Error::Refused);
+
+        // Cancelled while the other computer is looked for.
+        join("K7QM-2XRD-9HTA", cx);
+        assert!(view.update(cx, |view, cx| view.cancel_pairing(cx)));
+        let (_other, code, offer) = other_computer(true);
+        assert_eq!(library(&view, cx).id(), id);
+        join(&code, cx);
+        wait(&view, cx, |view| count(view) == Some(1));
+        offer.join().unwrap().unwrap();
     }
 
     #[gpui::test]

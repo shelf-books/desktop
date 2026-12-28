@@ -236,6 +236,62 @@ fn covers_never_leave_the_library() {
 }
 
 #[test]
+fn takes_over_all_books_of_another_library() {
+    let (_here, mut library) = new_library();
+    let (there, mut other) = new_library();
+    set(
+        &mut library,
+        "work:1",
+        json!({ "title": "Momo", "rating": 5 }),
+    );
+    set(
+        &mut library,
+        "work:2",
+        json!({ "title": "Emma", "removed": true }),
+    );
+    set(&mut library, "work:3", json!({ "title": "Dune" }));
+
+    let old = json!({ "title": "Old", "rating": 1, "notes": "Kept" });
+    let old = Change {
+        item: "work:1".into(),
+        set: old.as_object().unwrap().clone(),
+        time: Some(1000),
+    };
+    other.change(vec![old]).unwrap();
+    set(&mut other, "work:2", json!({ "title": "Emma" }));
+    set(
+        &mut other,
+        "work:3",
+        json!({ "title": "Dune", "removed": true }),
+    );
+    set(
+        &mut other,
+        "work:4",
+        json!({ "title": "Gone", "removed": true }),
+    );
+    set(
+        &mut other,
+        "work:5",
+        json!({ "title": "Twin", "same": "work:4" }),
+    );
+    let outside = add(&mut other, &write(&there, "outside.txt", "Outside"));
+    let cover = sha256(b"picture");
+    fs::create_dir_all(other.picture_folder()).unwrap();
+    fs::write(other.picture_folder().join(&cover), "picture").unwrap();
+
+    library.take_over(&other).unwrap();
+
+    assert_eq!(titles(&library, ""), ["outside", "Momo", "Emma", "Dune"]);
+    assert_eq!(field(&library, "work:1", "rating"), 5);
+    assert_eq!(field(&library, "work:1", "notes"), "Kept");
+    assert_eq!(field(&library, "work:2", "removed"), Value::Null);
+    let path = other.file(&outside).unwrap();
+    assert!(path.is_some());
+    assert_eq!(library.file(&outside).unwrap(), path);
+    assert!(library.picture_folder().join(cover).exists());
+}
+
+#[test]
 fn finds_books_in_folders() {
     let folder = TempDir::new().unwrap();
     let deep = write(&folder, "books/a/One.EPUB", "");

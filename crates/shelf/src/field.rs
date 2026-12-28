@@ -182,7 +182,7 @@ impl Field {
         cx.notify();
     }
 
-    fn type_text(&mut self, new: &str, cx: &mut Context<Self>) {
+    pub fn type_text(&mut self, new: &str, cx: &mut Context<Self>) {
         // The new text keeps its length, which input methods rely on.
         let line_break = if self.is_multiline() { "\n" } else { " " };
         let new = new.replace(['\r', '\n'], line_break);
