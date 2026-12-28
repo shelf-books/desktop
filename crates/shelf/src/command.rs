@@ -5,7 +5,7 @@
 
 use crate::{folders::Folders, settings::Settings};
 use anyhow::{Context, Result};
-use library::{Catalogue, Find, Library, Order, find_books};
+use library::{Catalogue, FileState, Find, Library, Order, find_books};
 use std::{
     collections::HashSet,
     ffi::OsString,
@@ -137,15 +137,23 @@ pub fn export(file: &Path) -> Result<ExitCode> {
 
 pub fn check() -> Result<ExitCode> {
     let checked = Folders::of_system()?.open()?.check()?;
-    let mut problems = 0;
-    for (book, result) in &checked {
-        if let Err(problem) = result {
-            println!("{} ({}): {problem}", book.title, book.author);
-            problems += 1;
+    let (mut problems, mut elsewhere) = (0, 0);
+    for (book, state) in &checked {
+        match state {
+            FileState::Good => {}
+            FileState::Elsewhere => elsewhere += 1,
+            FileState::Bad(problem) => {
+                println!("{} ({}): {problem}", book.title, book.author);
+                problems += 1;
+            }
         }
     }
 
-    println!("Checked: {}, with a problem: {problems}", checked.len());
+    if elsewhere > 0 {
+        println!("Only on another device: {elsewhere}");
+    }
+    let here = checked.len() - elsewhere;
+    println!("Checked: {here}, with a problem: {problems}");
     Ok(match problems {
         0 => ExitCode::SUCCESS,
         _ => ExitCode::FAILURE,

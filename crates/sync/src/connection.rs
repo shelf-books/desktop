@@ -6,12 +6,14 @@ use anyhow::{Result, ensure};
 use iroh::{
     Endpoint, EndpointAddr, EndpointId, RelayConfig, RelayMap, RelayMode, RelayUrl,
     SecretKey,
+    address_lookup::MemoryLookup,
     endpoint::{Connection, Incoming, PortmapperConfig, RecvStream, SendStream, presets},
 };
+use iroh_mdns_address_lookup::MdnsAddressLookup;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     collections::HashMap,
-    sync::{Arc, atomic::Ordering},
+    sync::{Arc, LazyLock, atomic::Ordering},
     time::{Duration, Instant},
 };
 use tokio::{select, task::AbortHandle, task::JoinSet, time::sleep};
@@ -20,6 +22,10 @@ const PROTOCOL: &[u8] = b"shelf/sync/1";
 const MESSAGE_LIMIT: usize = 16 << 20;
 const REQUEST_LIMIT: usize = 1 << 20;
 const LONGEST_WAIT: Duration = Duration::from_secs(5 * 60);
+
+const IS_TEST: bool = cfg!(any(test, feature = "test-support"));
+/// Instead of relays and mDNS, so tests need no network.
+static ADDRESSES: LazyLock<MemoryLookup> = LazyLock::new(MemoryLookup::new);
 
 pub struct Session {
     pub endpoint: Endpoint,
@@ -342,7 +348,7 @@ pub async fn bind(
     protocol: &[u8],
     uses_internet: bool,
 ) -> Result<Endpoint> {
-    let (relay_mode, port_mapping) = match uses_internet && !cfg!(test) {
+    let (relay_mode, port_mapping) = match uses_internet && !IS_TEST {
         true => (RelayMode::Custom(relays()), PortmapperConfig::default()),
         false => (RelayMode::Disabled, PortmapperConfig::Disabled),
     };
@@ -354,16 +360,17 @@ pub async fn bind(
         .bind()
         .await?;
 
+    if IS_TEST {
+        ADDRESSES.add_endpoint_info(endpoint.addr());
+        endpoint.address_lookup()?.add(ADDRESSES.clone());
+        return Ok(endpoint);
+    }
+
     // Without permission for the local network, the internet is still there.
-    #[cfg(not(test))]
-    if let Ok(local) = iroh_mdns_address_lookup::MdnsAddressLookup::builder()
-        .service_name("shelf")
-        .build(endpoint.id())
-    {
+    let local = MdnsAddressLookup::builder().service_name("shelf");
+    if let Ok(local) = local.build(endpoint.id()) {
         endpoint.address_lookup()?.add(local);
     }
-    #[cfg(test)]
-    crate::tests::make_known(&endpoint)?;
     Ok(endpoint)
 }
 

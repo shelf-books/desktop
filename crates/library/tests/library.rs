@@ -1,7 +1,9 @@
 // Copyright the Shelf contributors
 // SPDX-License-Identifier: MIT
 
-use library::{Change, Cover, Found, Library, Order, find_books, list, new_item};
+use library::{
+    Change, Cover, FileState, Found, Library, Order, Store, find_books, list, new_item,
+};
 use rusqlite::Connection;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -487,6 +489,55 @@ fn finds_only_files_of_the_library_by_hash() {
     for hash in [&foreign, &upper, "ab", "", "../library.db"] {
         assert_eq!(library.find_file(hash).unwrap(), None, "{hash}");
     }
+}
+
+#[test]
+fn knows_what_only_other_devices_have() {
+    let (folder, mut library) = new_library();
+    let own = add(&mut library, &write(&folder, "in/Own.txt", "Own"));
+    let [book, cover] = ["Momo", "picture"].map(|text| sha256(text.as_bytes()));
+    let phone = Store::open(&folder.path().join("phone.db"), "phone").unwrap();
+    let book_of = |item: &str, set: Value| Change {
+        item: item.into(),
+        set: set.as_object().unwrap().clone(),
+        time: None,
+    };
+    let bad = json!({ "title": "Bad", "file": "../../x", "cover": "/etc/passwd" });
+    let gone = json!({ "title": "Gone", "file": sha256(b"Gone"), "removed": true });
+    let changes = vec![
+        book_of(
+            "work:1",
+            json!({ "title": "Momo", "file": book, "cover": cover }),
+        ),
+        book_of("work:2", bad),
+        book_of("work:3", gone),
+    ];
+    phone.set(changes).unwrap();
+    let changes = phone.missing(&Default::default(), 9).unwrap();
+    library.store.merge(&changes).unwrap();
+
+    let wanted = |hash: &String| vec![("work:1".to_owned(), hash.clone())];
+    assert_eq!(library.missing_files().unwrap(), wanted(&book));
+    assert_eq!(library.missing_pictures().unwrap(), wanted(&cover));
+    let state = |library: &Library, item: &str| {
+        let checked = library.check().unwrap().into_iter();
+        let mut states = checked.filter(|(book, _)| book.item == item);
+        states.next().unwrap().1
+    };
+    assert_eq!(state(&library, "work:1"), FileState::Elsewhere);
+    assert_eq!(state(&library, &own), FileState::Good);
+
+    let arrived = write(&folder, "arrived", "Momo");
+    let file = library.receive("work:1", &arrived).unwrap();
+    fs::create_dir_all(library.picture_folder()).unwrap();
+    fs::write(library.picture_folder().join(&cover), "picture").unwrap();
+    assert_eq!(library.missing_pictures().unwrap(), []);
+    assert_eq!(state(&library, "work:1"), FileState::Good);
+
+    // Who deletes a file does not want it again.
+    fs::remove_file(file).unwrap();
+    assert_eq!(library.missing_files().unwrap(), []);
+    assert!(matches!(state(&library, "work:1"), FileState::Bad(_)));
 }
 
 #[test]

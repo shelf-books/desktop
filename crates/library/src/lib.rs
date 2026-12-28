@@ -12,6 +12,7 @@ mod import;
 mod shelf;
 
 pub use catalogue::{Author, Catalogue, Found};
+pub use check::FileState;
 pub use files::{Cover, Find, find_books};
 pub use shelf::{Book, Order, Shelf};
 pub use sync::{Change, Store, device_id};
@@ -63,6 +64,12 @@ impl Library {
             files: files::open_index(&path.with_extension("files"))?,
             undo: Vec::new(),
         })
+    }
+
+    /// The same on all devices that have this library.
+    pub fn id(&self) -> &str {
+        let name = self.path.file_stem().unwrap_or_default();
+        name.to_str().unwrap_or_default()
     }
 
     /// Where the pictures are that were chosen as covers, named by their SHA-256.

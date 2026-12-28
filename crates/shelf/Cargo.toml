@@ -16,12 +16,15 @@ anyhow = "1.0"
 dirs = "6.0"
 formats = { path = "../formats" }
 futures = "0.3"
+gethostname = "1.1"
 heifer = { version = "1.11", default-features = false, features = ["avif", "image"] }
 jiff = "1.1"
 library = { path = "../library" }
+qrcode = { version = "0.15", default-features = false }
 regex = "1.13"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+sync = { path = "../sync" }
 sys-locale = "0.3"
 tempfile = "3.27"
 unicode-bidi = "0.3"
@@ -56,6 +59,10 @@ winresource = "0.1"
 version = "9.10"
 default-features = false
 features = ["deflate-flate2-zlib-rs"]
+
+[dev-dependencies.sync]
+path = "../sync"
+features = ["test-support"]
 
 [dev-dependencies.gpui]
 git = "https://github.com/zed-industries/gpui"

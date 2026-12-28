@@ -79,12 +79,18 @@ impl Covers {
 
     /// Another one as soon as the book has another cover.
     fn name(&self, item: &str) -> Result<String> {
-        let book = self.lock().store.item(item)?;
+        let library = self.lock();
+        let book = library.store.item(item)?;
         let mut hasher = DefaultHasher::new();
         item.hash(&mut hasher);
         for name in ["cover", "coverUrl", "file", "language"] {
             let value = book.get(name).and_then(|value| value.as_str());
             value.hash(&mut hasher);
+        }
+        // Until a chosen picture arrives from another device, a different one is shown.
+        if let Some(cover) = book.get("cover").and_then(|value| value.as_str()) {
+            let is_here = library.picture_folder().join(cover).is_file();
+            is_here.hash(&mut hasher);
         }
         Ok(format!("{:016x}.jpg", hasher.finish()))
     }

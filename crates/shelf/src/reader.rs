@@ -1677,7 +1677,7 @@ mod tests {
                 text_system,
                 svg: cx.svg_renderer(),
             });
-            let librarian = Librarian::new(folders.clone());
+            let librarian = Librarian::new(folders.clone(), Default::default());
             let look_file = folders.look();
             Reader::new(request, opened.unwrap(), librarian, look_file, window, cx)
         });

@@ -7,26 +7,17 @@ use crate::{
     pairing::temporary_key,
 };
 use anyhow::Result;
-use iroh::{Endpoint, EndpointId, SecretKey, address_lookup::MemoryLookup};
+use iroh::{EndpointId, SecretKey};
 use serde_json::{Value, json};
 use std::{
     fs,
-    sync::{LazyLock, mpsc},
+    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
 use tempfile::TempDir;
 
 const LIBRARY: &str = "a1";
-
-/// Instead of relays and mDNS, so the tests need no network.
-static ADDRESSES: LazyLock<MemoryLookup> = LazyLock::new(MemoryLookup::new);
-
-pub fn make_known(endpoint: &Endpoint) -> Result<()> {
-    ADDRESSES.add_endpoint_info(endpoint.addr());
-    endpoint.address_lookup()?.add(ADDRESSES.clone());
-    Ok(())
-}
 
 fn device(name: &str) -> (Sync, TempDir) {
     let folder = tempfile::tempdir().unwrap();

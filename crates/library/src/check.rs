@@ -12,10 +12,20 @@ use std::{
 };
 use walkdir::{DirEntry, WalkDir};
 
+/// How the file of a book is.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FileState {
+    Good,
+    /// What is wrong with it.
+    Bad(String),
+    /// Another device added it, and it did not arrive here yet.
+    Elsewhere,
+}
+
 impl Library {
-    /// Reads the files of all books that have one and returns what is wrong with each.
-    /// Unlike `file`, this does not record where files are now.
-    pub fn check(&self) -> Result<Vec<(Book, Result<(), String>)>> {
+    /// Reads the files of all books that have one. Unlike `file`, this does not record
+    /// where files are now.
+    pub fn check(&self) -> Result<Vec<(Book, FileState)>> {
         let hashes = self.texts("file")?;
         let wanted: HashSet<_> = hashes.values().collect();
         let known: Vec<(PathBuf, String)> = self
@@ -38,11 +48,15 @@ impl Library {
             if wanted.contains(&hash) {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
                 let book = formats::open(bytes, &name);
-                let result = book.map(drop).map_err(|error| format!("{error:#}"));
-                opened.insert(hash, result);
+                let state = match book {
+                    Ok(_) => FileState::Good,
+                    Err(error) => FileState::Bad(format!("{error:#}")),
+                };
+                opened.insert(hash, state);
             }
         }
 
+        let was_here: HashSet<_> = known.iter().map(|(_, hash)| hash.clone()).collect();
         let still_there = known.into_iter().filter(|(path, _)| path.exists());
         let changed: HashMap<_, _> =
             still_there.map(|(path, hash)| (hash, path)).collect();
@@ -50,12 +64,20 @@ impl Library {
             Some(path) => format!("changed or not readable: {}", path.display()),
             None => "the file is missing".into(),
         };
-        let books = self.shelf(Order::Added)?.books.into_iter();
-        let checked = books.filter_map(|book| {
-            let hash = hashes.get(&book.item)?;
-            let result = opened.get(hash).cloned();
-            Some((book, result.unwrap_or_else(|| Err(problem(hash)))))
-        });
-        Ok(checked.collect())
+        let mut checked = Vec::new();
+        for book in self.shelf(Order::Added)?.books {
+            let Some(hash) = hashes.get(&book.item) else {
+                continue;
+            };
+            let was_never_here = !was_here.contains(hash)
+                && self.store.is_from_another_device(&book.item, "file")?;
+            let state = match opened.get(hash) {
+                Some(state) => state.clone(),
+                None if was_never_here => FileState::Elsewhere,
+                None => FileState::Bad(problem(hash)),
+            };
+            checked.push((book, state));
+        }
+        Ok(checked)
     }
 }

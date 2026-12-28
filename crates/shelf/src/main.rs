@@ -31,6 +31,7 @@ mod books;
 mod command;
 mod covers;
 mod details;
+mod devices;
 mod field;
 mod folders;
 mod library_view;

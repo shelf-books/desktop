@@ -381,6 +381,14 @@ pub fn date_text(time: i64) -> String {
         .to_string()
 }
 
+/// The day and the time.
+pub fn time_text(time: i64) -> String {
+    let day = date_text(time);
+    let time = Timestamp::from_millisecond(time).unwrap_or_default();
+    let time = time.to_zoned_datetime(TimeZone::system());
+    format!("{day}, {}", time.strftime("%H:%M"))
+}
+
 fn parse_date(text: &str) -> Option<i64> {
     let date = Date::strptime(TEXTS.date_format, text).or_else(|_| text.parse());
     let date: Date = date.ok()?;

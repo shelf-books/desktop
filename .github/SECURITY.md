@@ -22,7 +22,7 @@ These rules apply to all code, and a pull request that breaks one is not merged:
 | Books, comics and covers | A crafted file runs code, fills the memory or reads other files | Parsers in memory-safe Rust with size limits, fuzzed on every change. Scripts in books never run, and nothing in a book loads from the internet |
 | Archives | Files are written outside their directory | Paths from an archive are never used as paths on the disk |
 | Sync | Someone reads or changes a library | Only paired devices, always encrypted, with established protocols and no cryptography of our own |
-| Internet | Reading habits leak | HTTPS only, and only for features the user asked for. No tracking |
+| Internet | Reading habits leak | Encrypted only, and only for features the user asked for. No tracking |
 | Pull requests | A workflow leaks a token or publishes a release | Workflows can only read the repository and have no secrets. Only a release can write, and it waits for a maintainer. Actions are pinned to a commit |
 
 CodeQL and Semgrep check every change, and Dependabot reports vulnerable dependencies.
@@ -45,7 +45,15 @@ The Windows installer has no certificate of its own yet, so Windows warns about 
 - When a book is added, Shelf looks up its ISBN or its title and author on shlf.bid, and later
   the cover if the file has none. So shlf.bid could see which address asks for which books.
   On the command line, `import --offline` leaves out the first, but not the covers in the app.
-  A switch in the settings turns all of this off.
+  A switch in the settings turns this off.
+- Paired devices find each other through [iroh](https://www.iroh.computer), the free public
+  relays of n0 and our own, shlf.bid. A relay sees the network addresses and public keys of
+  the devices and when they connect, and passes on encrypted data if no direct way exists. It
+  never sees books, notes or names. In the local network, a computer announces its public key.
+  None of this happens without a paired device or an open code.
+- A paired device gets the whole library and can change it. After it is removed it gets nothing
+  new, but keeps what it already has.
+- The switch for looking up books does not turn off sync. Removing all devices does.
 - The folder that a computer shares with Shelf for Android is not encrypted. Whoever can read
   it sees books, notes and reading days. Names of people you lend to are only in it if the
   phone wrote them.

@@ -5,7 +5,7 @@
 
 use crate::{
     books::Picture,
-    details::{date_text, labelled},
+    details::{labelled, time_text},
     folders::Folders,
     library_view::{Librarian, LibraryView, Message},
     texts::TEXTS,
@@ -13,8 +13,8 @@ use crate::{
 };
 use anyhow::{Context as _, Result, ensure};
 use gpui::{
-    Context, Div, FocusHandle, FontWeight, PathPromptOptions, Role, ScrollHandle,
-    SharedString, Stateful, Task, Window, actions, div, prelude::*, px,
+    Context, Div, ElementId, FocusHandle, FontWeight, PathPromptOptions, Role,
+    ScrollHandle, SharedString, Stateful, Task, Window, actions, div, prelude::*, px,
 };
 use jiff::ZonedDateTime;
 use library::{Find, Library};
@@ -31,7 +31,9 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
-const SECTIONS: usize = 6;
+const SECTIONS: usize = 7;
+/// Its place on the page.
+pub const DEVICES_SECTION: usize = 4;
 const PAGE_WIDTH: f32 = 600.0;
 const IMPORTED_AT_ONCE: usize = 20;
 /// So that many changes in a row are exchanged only once.
@@ -87,9 +89,9 @@ impl Settings {
 pub struct SettingsPage {
     pub saved: Settings,
     pub is_open: bool,
-    focus: FocusHandle,
+    pub focus: FocusHandle,
     sections: [FocusHandle; SECTIONS],
-    scroll: ScrollHandle,
+    pub scroll: ScrollHandle,
     is_books_folder_missing: bool,
     /// The same as in `saved`, for `Covers` that are in use.
     pub is_online: Arc<AtomicBool>,
@@ -155,8 +157,13 @@ impl LibraryView {
     }
 
     pub fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.settings.is_open = false;
+        self.leave_settings(cx);
         window.focus(&self.books, cx);
+    }
+
+    pub fn leave_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings.is_open = false;
+        self.cancel_pairing(cx);
         cx.notify();
     }
 
@@ -186,7 +193,7 @@ impl LibraryView {
         let change = |settings: &mut Settings| settings.books = Some(folder);
         self.change_settings(change, window, cx, |view, window, cx| {
             view.settings.is_books_folder_missing = false;
-            view.librarian = Librarian::new(view.folders.clone());
+            view.librarian = view.new_librarian();
             view.forget_missing_covers();
             view.open_covers(window, cx);
             view.reload(window, cx);
@@ -332,7 +339,7 @@ impl LibraryView {
             return;
         };
         let syncer = self.settings.syncer.take();
-        let syncer = syncer.unwrap_or_else(|| Librarian::new(self.folders.clone()));
+        let syncer = syncer.unwrap_or_else(|| self.new_librarian());
         let shared = folder.clone();
         let synced = syncer.run(move |library| {
             let synced = library.and_then(|library| sync(library, &shared));
@@ -368,6 +375,7 @@ impl LibraryView {
             self.colors_section(theme, cx),
             self.online_section(theme, cx),
             self.files_section(theme, cx),
+            self.devices_section(theme, cx),
             self.shared_section(theme, cx),
             credits_section(theme),
         ];
@@ -551,8 +559,8 @@ impl Sync {
                 format!("{}: {}", TEXTS.not_added, unreadable.join(", "))
             }
             Sync::Done { time, .. } => {
-                let day = date_text(time.timestamp().as_millisecond());
-                format!("{}: {day}, {}", TEXTS.last_synced, time.strftime("%H:%M"))
+                let time = time_text(time.timestamp().as_millisecond());
+                format!("{}: {time}", TEXTS.last_synced)
             }
         }
     }
@@ -583,21 +591,20 @@ fn import_calibre(
 }
 
 fn credits_section(theme: Theme) -> Stateful<Div> {
-    let source = env!("CARGO_PKG_REPOSITORY");
-    let link = text_button(theme, "source", source.trim_start_matches("https://"))
-        .role(Role::Link)
-        .on_click(move |_, _, cx| cx.open_url(source));
+    let source = link(theme, env!("CARGO_PKG_REPOSITORY"));
     let fonts = "Figtree, Fraunces, Literata, Atkinson Hyperlegible (OFL 1.1)";
+    let iroh = "iroh, n0 (MIT, Apache-2.0)";
     let text = |text| div().px(px(10.0)).child(note(theme, text));
     let version = concat!(env!("CARGO_PKG_VERSION"), " (MIT)");
     section(TEXTS.credits)
         .child(labelled(theme, "Shelf", text(version)))
-        .child(labelled(theme, TEXTS.source, div().flex().child(link)))
+        .child(labelled(theme, TEXTS.source, div().flex().child(source)))
         .child(labelled(theme, TEXTS.fonts, text(fonts)))
         .child(labelled(theme, TEXTS.icons, text("Lucide (ISC)")))
+        .child(labelled(theme, TEXTS.connection, text(iroh)))
 }
 
-fn section(title: &'static str) -> Stateful<Div> {
+pub fn section(title: &'static str) -> Stateful<Div> {
     let heading = div()
         .id("heading")
         .role(Role::Heading)
@@ -618,7 +625,7 @@ fn section(title: &'static str) -> Stateful<Div> {
 }
 
 /// Text at the left. Buttons that are added are at the right.
-fn row(text: String) -> Div {
+pub fn row(text: String) -> Div {
     let text = div().flex_1().min_w_0().child(text);
     div()
         .min_h(px(36.0))
@@ -629,7 +636,7 @@ fn row(text: String) -> Div {
         .child(text)
 }
 
-fn note(theme: Theme, text: impl Into<SharedString>) -> Stateful<Div> {
+pub fn note(theme: Theme, text: impl Into<SharedString>) -> Stateful<Div> {
     let text = text.into();
     div()
         .id(text.clone())
@@ -639,7 +646,17 @@ fn note(theme: Theme, text: impl Into<SharedString>) -> Stateful<Div> {
         .child(text)
 }
 
-fn text_button(theme: Theme, id: &'static str, label: &'static str) -> Stateful<Div> {
+pub fn link(theme: Theme, address: &'static str) -> Stateful<Div> {
+    text_button(theme, address, address.trim_start_matches("https://"))
+        .role(Role::Link)
+        .on_click(move |_, _, cx| cx.open_url(address))
+}
+
+pub fn text_button(
+    theme: Theme,
+    id: impl Into<ElementId>,
+    label: &'static str,
+) -> Stateful<Div> {
     let button = theme.button(id, label, false).text_color(theme.accent);
     button.font_weight(FontWeight::SEMIBOLD).child(label)
 }
