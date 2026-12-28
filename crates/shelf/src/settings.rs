@@ -751,7 +751,10 @@ pub fn text_button(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::library_view::tests::{open, wait};
+    use crate::library_view::{
+        Start,
+        tests::{open, wait},
+    };
     use futures::executor::block_on;
     use gpui::{Entity, TestAppContext, VisualTestContext, WindowAppearance};
     use library::Order;
@@ -829,7 +832,7 @@ mod tests {
         let start = |cx: &mut TestAppContext| {
             let folders = folders.clone();
             let (_, mut cx) = cx.add_window_view(|window, cx| {
-                LibraryView::new(folders, None, window, cx)
+                LibraryView::new(Start::new(folders), None, window, cx)
             });
             cx.update(|window, cx| {
                 assert_eq!(window.appearance(), WindowAppearance::Light);

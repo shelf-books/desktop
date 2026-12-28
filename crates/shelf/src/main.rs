@@ -53,7 +53,7 @@ use folders::Folders;
 use gpui::{
     App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size,
 };
-use library_view::LibraryView;
+use library_view::{LibraryView, Start};
 use measure::Measurement;
 use std::{env, path::Path, process::ExitCode, time::Instant};
 
@@ -96,6 +96,7 @@ fn keep_memory_small() {
 }
 
 fn show(folders: Folders, measurement: Option<Measurement>) {
+    let start = Start::new(folders);
     gpui_platform::application().run(move |cx: &mut App| {
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         theme::load_fonts(cx);
@@ -115,7 +116,7 @@ fn show(folders: Folders, measurement: Option<Measurement>) {
             ..Default::default()
         };
         cx.open_window(options, |window, cx| {
-            cx.new(|cx| LibraryView::new(folders, measurement, window, cx))
+            cx.new(|cx| LibraryView::new(start, measurement, window, cx))
         })
         .detach_and_log_err(cx);
     });

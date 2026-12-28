@@ -43,7 +43,7 @@ type Fields = Map<String, Value>;
 type Timed = BTreeMap<String, (i64, Value)>;
 
 /// A field of all items in the order of their ids.
-type Sorted = Peekable<IntoIter<(String, Value)>>;
+type Sorted<T = Value> = Peekable<IntoIter<(String, T)>>;
 
 pub struct Library {
     /// For reading. Changes by the user go through `change`, so they can be undone.
@@ -113,7 +113,7 @@ impl Library {
         else {
             unreachable!("there are nine")
         };
-        let (mut abouts, tags) = (abouts?, self.tags()?);
+        let (mut abouts, tags) = (abouts?.into_iter().peekable(), self.tags()?);
         // Many books share few tags.
         let mut slugs = HashSet::<Arc<str>>::new();
         let mut shared = |slug: &str| match slugs.get(slug) {
@@ -138,7 +138,7 @@ impl Library {
             if !is_book(&item) || is_merged || removed.contains(&item) {
                 continue;
             }
-            let about = abouts.remove(&item).unwrap_or_default();
+            let about = take(&mut abouts, &item);
             // What the user wrote counts more than the catalogue.
             let (series, volume) = match take(series, &item) {
                 Value::String(name) => (name, take(volumes, &item).as_i64().unwrap_or(0)),
@@ -432,7 +432,7 @@ fn sorted(store: &Store, field: &str) -> Result<Sorted> {
 }
 
 /// The value of an item. Those of the items before it are skipped.
-fn take(values: &mut Sorted, item: &str) -> Value {
+fn take<T: Default>(values: &mut Sorted<T>, item: &str) -> T {
     while values.next_if(|(it, _)| it.as_str() < item).is_some() {}
     let value = values.next_if(|(it, _)| it == item);
     value.map(|(_, value)| value).unwrap_or_default()

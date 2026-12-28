@@ -60,7 +60,11 @@ pub struct Devices {
 }
 
 impl Devices {
-    pub fn new(window: &mut Window, cx: &mut Context<LibraryView>) -> Devices {
+    pub fn new(
+        link: Link,
+        window: &mut Window,
+        cx: &mut Context<LibraryView>,
+    ) -> Devices {
         let code = cx.new(|cx| {
             let (label, hint) = (TEXTS.other_code, "XXXX-XXXX-XXXX");
             Field::new(label, hint, Role::TextInput, window, cx)
@@ -74,7 +78,7 @@ impl Devices {
         })
         .detach();
         Devices {
-            link: Link::default(),
+            link,
             has_started: false,
             paired: None,
             pairing: None,
