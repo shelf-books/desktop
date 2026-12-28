@@ -13,3 +13,6 @@ CREATE INDEX IF NOT EXISTS by_time ON fields (time, counter);
 
 -- Not the maximum of fields.number: the latest change of a device may be replaced.
 CREATE TABLE IF NOT EXISTS have (device TEXT PRIMARY KEY, highest INTEGER) WITHOUT ROWID;
+
+-- The names of a device since it restored backups. It makes changes under the last one.
+CREATE TABLE IF NOT EXISTS renamed (number INTEGER PRIMARY KEY, device TEXT, name TEXT);

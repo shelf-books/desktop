@@ -1,8 +1,9 @@
 // Copyright the Shelf contributors
 // SPDX-License-Identifier: MIT
 
-use crate::{Error, now};
-use anyhow::{Result, ensure};
+use crate::{Error, connection::advance, now};
+use anyhow::{Context, Result, ensure};
+use iroh::SecretKey;
 use rusqlite::{
     Connection, ErrorCode, OptionalExtension, Row, TransactionBehavior, params,
 };
@@ -48,6 +49,8 @@ pub struct Stamped {
 pub struct Store {
     connection: Connection,
     device: String,
+    /// What `device` returned when this was opened.
+    name: String,
 }
 
 impl Store {
@@ -65,8 +68,75 @@ impl Store {
         // A transaction that reads before it writes fails if another one wrote meanwhile.
         connection.set_transaction_behavior(TransactionBehavior::Immediate);
 
-        let device = device.to_owned();
-        Ok(Store { connection, device })
+        let mut store = Store {
+            connection,
+            device: device.into(),
+            name: String::new(),
+        };
+        store.name = store.device()?;
+        Ok(store)
+    }
+
+    /// The device that changes made here belong to. After `restore` it is a new one:
+    /// otherwise this device would never ask others for its own lost changes.
+    pub fn device(&self) -> Result<String> {
+        let name = self
+            .connection
+            .prepare_cached(
+                "SELECT name FROM renamed WHERE device = ?
+                 ORDER BY number DESC LIMIT 1",
+            )?
+            .query_row([&self.device], |row| row.get(0))
+            .optional()?;
+        Ok(name.unwrap_or_else(|| self.device.clone()))
+    }
+
+    /// Writes everything as it is at one moment into a new file, also while other
+    /// connections change it.
+    pub fn back_up(&self, path: &Path) -> Result<()> {
+        let path = path.to_str().context("path is not Unicode")?;
+        self.connection.execute("VACUUM INTO ?", [path])?;
+        Ok(())
+    }
+
+    /// Reads a file from `back_up` as a whole and fails if it is damaged.
+    pub fn check(path: &Path) -> Result<()> {
+        let connection = Connection::open(path)?;
+        let state: String =
+            connection.query_row("PRAGMA integrity_check(1)", [], |row| row.get(0))?;
+        ensure!(state == "ok", state);
+        // `open` would turn an empty file into an empty library.
+        connection.prepare("SELECT 1 FROM fields, have")?;
+
+        let store = Store::open(path, "")?;
+        let mut have = Have::new();
+        loop {
+            let changes = store.missing(&have, u32::MAX)?;
+            if changes.is_empty() {
+                return Ok(());
+            }
+            advance(&mut have, &changes);
+        }
+    }
+
+    /// Replaces everything by what is in a file from `back_up`, or changes nothing.
+    pub fn restore(self, path: &Path) -> Result<()> {
+        let path = path.to_str().context("path is not Unicode")?;
+        self.connection.execute("ATTACH ? AS backup", [path])?;
+        let transaction = self.connection.unchecked_transaction()?;
+        transaction.execute_batch(
+            "DELETE FROM main.fields;
+             INSERT INTO main.fields (item, field, value, time, counter, device, number)
+             SELECT item, field, value, time, counter, device, number FROM backup.fields;
+             DELETE FROM main.have;
+             INSERT INTO main.have SELECT device, highest FROM backup.have;",
+        )?;
+        let name = SecretKey::generate().public().to_string();
+        transaction.execute(
+            "INSERT INTO main.renamed (device, name) VALUES (?, ?)",
+            [&self.device, &name],
+        )?;
+        Ok(transaction.commit()?)
     }
 
     /// Records changes made on this device, all or none.
@@ -74,7 +144,8 @@ impl Store {
         let transaction = self.connection.unchecked_transaction()?;
         let now = now();
         let time = self.next_time(now)?;
-        let mut number = self.have()?.get(&self.device).copied().unwrap_or(0);
+        let device = self.device()?;
+        let mut number = self.have()?.get(&device).copied().unwrap_or(0);
 
         for change in changes {
             let known = self.item(&change.item)?;
@@ -86,7 +157,7 @@ impl Store {
 
             number = now.max(number.saturating_add(1));
             self.record(&Stamped {
-                device: self.device.clone(),
+                device: device.clone(),
                 number,
                 time: change.time.map_or(time, |old| (old.min(now), 0)),
                 item: change.item,
@@ -120,7 +191,8 @@ impl Store {
         Ok(self
             .connection
             .prepare_cached(
-                "SELECT 1 FROM fields WHERE item = ? AND field = ? AND device <> ?",
+                "SELECT 1 FROM fields WHERE item = ?1 AND field = ?2 AND device <> ?3
+                 AND device NOT IN (SELECT name FROM renamed WHERE device = ?3)",
             )?
             .exists([item, field, &self.device])?)
     }
@@ -193,6 +265,8 @@ impl Store {
     /// Takes over changes from `missing` of another device, all or none.
     pub fn merge(&self, changes: &[Stamped]) -> Result<()> {
         let transaction = self.connection.unchecked_transaction()?;
+        // They continue what was here before, so `have` would hide the gap between.
+        ensure!(self.device()? == self.name, "a backup was restored");
         for change in changes {
             ensure!(change.time.0 <= now() + LATEST_FROM_NOW, Error::ClockOff);
             self.record(change)?;

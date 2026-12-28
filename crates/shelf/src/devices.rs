@@ -86,6 +86,12 @@ impl Devices {
             code,
         }
     }
+
+    pub fn has_others(&self) -> bool {
+        self.paired
+            .as_ref()
+            .is_some_and(|paired| !paired.is_empty())
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -877,7 +883,7 @@ mod tests {
         wait(&view, &mut cx, |view| count(view) == Some(0));
         cx.simulate_keystrokes(secondary!(","));
         // Behind the button of the side bar and all other sections with buttons.
-        cx.simulate_keystrokes(&["tab"; 13].join(" "));
+        cx.simulate_keystrokes(&["tab"; 21].join(" "));
         cx.simulate_keystrokes("enter");
         let answer = phone.ask(&view, &mut cx);
         cx.simulate_keystrokes("tab enter");
@@ -926,7 +932,7 @@ mod tests {
         phone.hears(&id, "removed", &json!(true));
 
         cx.simulate_keystrokes(secondary!(","));
-        cx.simulate_keystrokes(&["tab"; 13].join(" "));
+        cx.simulate_keystrokes(&["tab"; 21].join(" "));
         cx.simulate_keystrokes("enter");
         wait(&view, cx, |view| count(view) == Some(0));
         phone.set(&view, "book:8", json!({ "title": "Persuasion" }), cx);
@@ -975,7 +981,7 @@ mod tests {
         wait(&view, cx, |view| count(view) == Some(0));
         let (other, code, offer) = other_computer(true);
         cx.simulate_keystrokes(secondary!(","));
-        cx.simulate_keystrokes(&["tab"; 14].join(" "));
+        cx.simulate_keystrokes(&["tab"; 22].join(" "));
         cx.simulate_input(&code.to_lowercase());
         cx.simulate_keystrokes("enter");
 

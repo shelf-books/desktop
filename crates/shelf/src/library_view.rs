@@ -11,6 +11,7 @@ use crate::{
     filters::{Menu, Menus},
     folders::Folders,
     groups::{Group, group},
+    keeper::Keeper,
     measure::Measurement,
     notes::{NOTES, Notes},
     pages::{self, Look, PageStyle, Typesetter},
@@ -35,8 +36,8 @@ use gpui::{
 };
 use jiff::Timestamp;
 use library::{
-    Change, Entry, Kind, Library, Order, Shelf, Sort, View, find_books, is_unknown,
-    matches, put_on,
+    Change, Entry, Kind, Library, Order, SETTLED, Shelf, Sort, View, find_books,
+    is_unknown, matches, put_on,
 };
 use serde_json::{Map, Value, json};
 use std::{
@@ -272,6 +273,7 @@ pub struct LibraryView {
     hiding: Task<()>,
     pub settings: SettingsPage,
     pub statistics: StatisticsPage,
+    pub keeper: Keeper,
     pub devices: Devices,
     pub reader: Option<Entity<Reader>>,
     opening: Task<()>,
@@ -367,6 +369,7 @@ impl LibraryView {
             hiding: Task::ready(()),
             settings: SettingsPage::open(settings, cx),
             statistics: StatisticsPage::new(window, cx),
+            keeper: Keeper::default(),
             devices,
             reader: None,
             opening: Task::ready(()),
@@ -380,6 +383,7 @@ impl LibraryView {
         view.after(read, window, cx, Self::show_library);
         view.open_covers(window, cx);
         view.sync_soon(window, cx);
+        view.keep_soon(SETTLED, window, cx);
         view
     }
 

@@ -51,9 +51,9 @@ pub enum Cover {
 
 /// The books of the library by the hash of their file and by title and author.
 pub(crate) struct Known {
-    files: HashMap<String, String>,
+    pub files: HashMap<String, String>,
     names: HashMap<String, String>,
-    same: HashMap<String, String>,
+    pub same: HashMap<String, String>,
 }
 
 pub(crate) struct Source {
@@ -86,7 +86,15 @@ impl Cover {
 /// The files, and all files of books inside of the folders.
 pub fn find_books(paths: &[PathBuf]) -> Vec<PathBuf> {
     let is_book = |path: &Path| BOOKS.contains(&ending(path).as_str());
-    let entries = paths.iter().flat_map(WalkDir::new).flatten();
+    // Such as the trash of a disk, or what a Mac leaves beside each file.
+    let is_hidden = |entry: &DirEntry| {
+        let name = entry.file_name().to_string_lossy();
+        entry.depth() > 0 && (name.starts_with('.') || name == "$RECYCLE.BIN")
+    };
+    let entries = paths.iter().flat_map(|path| {
+        let entries = WalkDir::new(path).into_iter();
+        entries.filter_entry(|entry| !is_hidden(entry)).flatten()
+    });
     let files = entries.filter(|entry| {
         let is_given = entry.depth() == 0;
         entry.file_type().is_file() && (is_given || is_book(entry.path()))
@@ -276,7 +284,12 @@ impl Library {
         })
     }
 
-    fn add_file(&mut self, known: &mut Known, path: &Path, find: Find) -> Result<String> {
+    pub(crate) fn add_file(
+        &mut self,
+        known: &mut Known,
+        path: &Path,
+        find: Find,
+    ) -> Result<String> {
         let bytes = read(path, MAX_BOOK)?;
         let hash = sha256(&bytes);
         let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -486,17 +499,11 @@ impl Library {
             .context("The name of the folder is not text")?;
         self.files.execute("ATTACH ? AS other", [index])?;
         self.files.execute_batch(
-            "INSERT OR IGNORE INTO files SELECT * FROM other.files; DETACH other;",
+            "INSERT OR IGNORE INTO files SELECT * FROM other.files;
+             INSERT OR IGNORE INTO seen SELECT * FROM other.seen;
+             DETACH other;",
         )?;
-        if !other.covers.exists() {
-            return Ok(());
-        }
-        fs::create_dir_all(&self.covers)?;
-        for picture in fs::read_dir(&other.covers)? {
-            let picture = picture?;
-            fs::copy(picture.path(), self.covers.join(picture.file_name()))?;
-        }
-        Ok(())
+        copy_pictures(&other.covers, &self.covers)
     }
 
     fn located(&self, hash: &str) -> Result<Option<PathBuf>> {
@@ -526,9 +533,26 @@ pub(crate) fn open_index(path: &Path) -> Result<Connection> {
          ) WITHOUT ROWID;
          CREATE TABLE IF NOT EXISTS tags (
              slug TEXT PRIMARY KEY, label TEXT, category TEXT
-         ) WITHOUT ROWID;",
+         ) WITHOUT ROWID;
+         CREATE TABLE IF NOT EXISTS seen (path TEXT PRIMARY KEY) WITHOUT ROWID;",
     )?;
     Ok(connection)
+}
+
+/// Copies the pictures that are missing there. Their names are their hashes.
+pub(crate) fn copy_pictures(from: &Path, to: &Path) -> Result<()> {
+    if !from.exists() {
+        return Ok(());
+    }
+    fs::create_dir_all(to)?;
+    for picture in fs::read_dir(from)? {
+        let picture = picture?;
+        let target = to.join(picture.file_name());
+        if is_hash(&picture.file_name().to_string_lossy()) && !target.exists() {
+            replace_file(&target, &read(&picture.path(), MAX_COVER)?)?;
+        }
+    }
+    Ok(())
 }
 
 /// Writes a whole file or changes nothing.
@@ -621,7 +645,7 @@ fn ending(path: &Path) -> String {
 }
 
 /// Size and time of the last change, to notice when a file is another one.
-fn state(path: &Path) -> Option<(i64, i64)> {
+pub(crate) fn state(path: &Path) -> Option<(i64, i64)> {
     let metadata = fs::metadata(path).ok()?;
     let modified = metadata.modified().ok()?;
     let modified = modified.duration_since(SystemTime::UNIX_EPOCH).ok()?;

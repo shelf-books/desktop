@@ -22,6 +22,12 @@ What changed for people who use Shelf for desktop.
 - **Looking ahead** keeps your place: after a jump, "Back" returns to it. The new place
   counts as soon as you read a page there or choose "Stay here".
 - **Full screen** with F11: only the page, and the buttons when the mouse moves.
+- **Watched folders**: choose folders in the settings whose new books are added by themselves.
+  A book you removed does not come back.
+- **Backup**: the library is saved every day, or as often as you choose, and the settings show
+  the backups and restore one of them. What was there before is backed up first. The files of
+  the books are not included.
+- Folders that are added no longer give books from the trash or other hidden folders.
 
 ## 0.1.0 (2026-12-28)
 

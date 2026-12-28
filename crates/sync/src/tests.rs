@@ -439,3 +439,40 @@ fn apps_can_use_json() {
     let unsafe_id = json!({ "call": "set", "library": "../x", "changes": [] });
     assert_eq!(call(unsafe_id), json!({ "error": "storage" }));
 }
+
+#[test]
+fn a_restored_library_gets_the_newer_changes_again() {
+    let (computer, folder) = device("Computer");
+    let (phone, _folder) = device("Phone");
+    pair(&computer, &phone, Right::Work);
+    set(&computer, "rating", json!(1)).unwrap();
+    let copy = folder.path().join("copy");
+    computer
+        .inner
+        .store(LIBRARY)
+        .unwrap()
+        .back_up(&copy)
+        .unwrap();
+    set(&computer, "rating", json!(2)).unwrap();
+    set(&phone, "notes", json!("later")).unwrap();
+    until("the phone has it", || get(&phone, "rating") == 2);
+    until("the computer has it", || get(&computer, "notes") == "later");
+    let wait = Duration::from_millis(10);
+    let (_, after) = computer.changes(LIBRARY, Have::new(), wait).unwrap();
+
+    // Without a break in the connection.
+    let store = computer.inner.store(LIBRARY).unwrap();
+    store.restore(&copy).unwrap();
+    assert_eq!(get(&computer, "rating"), 1);
+    assert_eq!(get(&computer, "notes"), Value::Null);
+    computer.library_changed();
+
+    until("its own change is back", || get(&computer, "rating") == 2);
+    until("the other one is back", || {
+        get(&computer, "notes") == "later"
+    });
+    let (changes, _) = computer.changes(LIBRARY, after, wait).unwrap();
+    assert!(!changes.is_empty(), "the window hears of them");
+    set(&computer, "review", json!("new")).unwrap();
+    until("the phone hears more", || get(&phone, "review") == "new");
+}

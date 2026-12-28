@@ -280,7 +280,15 @@ impl Sync {
         mut after: Have,
         limit: Duration,
     ) -> Result<(Vec<Change>, Have)> {
-        after.insert(self.inner.key.public().to_string(), i64::MAX);
+        let own = self.inner.store(library)?.device()?;
+        // A restored library gets changes again that it already had once.
+        if after
+            .iter()
+            .any(|(it, last)| *last == i64::MAX && *it != own)
+        {
+            after.clear();
+        }
+        after.insert(own, i64::MAX);
         let changes = self.wait(async {
             let changes = timeout(limit, self.inner.wait_for_changes(library, &after));
             changes.await.unwrap_or(Ok(Vec::new()))
