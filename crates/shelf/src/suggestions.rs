@@ -6,6 +6,7 @@
 use crate::{
     catalogue::CATALOGUE,
     library_view::{LibraryView, TYPING_PAUSE},
+    notes::NOTES,
     places::{label, picture, small_icon},
     texts::TEXTS,
     theme::{Theme, shadow},
@@ -73,7 +74,7 @@ impl LibraryView {
     pub fn suggest(&mut self, cx: &mut Context<Self>) {
         let query = self.search.read(cx).text().trim().to_owned();
         // Everything typed there already looks for these.
-        if query.is_empty() || self.visit.index().is_some() {
+        if query.is_empty() || self.visit.index().is_some() || self.visit.place == NOTES {
             return self.suggestions.close();
         }
         let shelf = self.newest.clone();

@@ -10,6 +10,7 @@ mod check;
 mod files;
 mod folder;
 mod import;
+mod notes;
 mod offline;
 mod recommend;
 mod shelf;
@@ -19,6 +20,7 @@ pub use about::{About, Tag, tag};
 pub use catalogue::{Catalogue, Found, Wanted, author_of};
 pub use check::FileState;
 pub use files::{Cover, Find, find_books, replace_file};
+pub use notes::{Note, NoteKind, markdown};
 pub use recommend::{Own, Reason, Suggestion};
 pub use shelf::{
     Book, Kind, LENGTHS, Order, Shelf, Sort, Value as Entry, matches, plain,

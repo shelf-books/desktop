@@ -59,7 +59,7 @@ const MOST_FOUND: usize = 300;
 const EXCERPT: usize = 120;
 
 /// As the app for Android calls and draws them.
-const MARK_COLORS: [(&str, u32); 4] = [
+pub const MARK_COLORS: [(&str, u32); 4] = [
     ("Yellow", 0xffd54f),
     ("Green", 0x81c784),
     ("Blue", 0x64b5f6),
@@ -102,6 +102,8 @@ pub struct Request {
     pub title: String,
     pub file: PathBuf,
     position: Value,
+    /// Opens here instead, and going back leads to `position`.
+    at: Option<Value>,
 }
 
 /// A book with its first pages.
@@ -109,6 +111,7 @@ pub struct Opened {
     typesetter: Typesetter,
     pages: Pages,
     place: Place,
+    came_from: Vec<Place>,
     /// The section of each entry in the table of contents.
     chapters: Vec<Option<usize>>,
 }
@@ -215,7 +218,13 @@ impl Request {
             file,
             position,
             item,
+            at: None,
         }))
+    }
+
+    pub fn at(self, position: Value) -> Request {
+        let at = Some(position);
+        Request { at, ..self }
     }
 
     /// Reads the book and lays out its first pages. Takes too long for the window.
@@ -226,7 +235,11 @@ impl Request {
             cover: None,
             ..book
         });
-        let mut place = find_place(&typesetter.book, &self.position).unwrap_or_default();
+        let find = |position| find_place(&typesetter.book, position);
+        let last = find(&self.position);
+        let at = self.at.as_ref().and_then(find);
+        let came_from = last.filter(|last| at.is_some_and(|at| at != *last));
+        let mut place = at.or(last).unwrap_or_default();
 
         let pages = typesetter.next(place.section);
         let pages = pages.or_else(|| typesetter.previous(place.section));
@@ -239,6 +252,7 @@ impl Request {
             typesetter,
             pages,
             place,
+            came_from: came_from.into_iter().collect(),
         })
     }
 }
@@ -599,6 +613,7 @@ impl Reader {
             typesetter,
             pages,
             place,
+            came_from,
             chapters,
         } = opened;
         let mut reader = Self {
@@ -612,7 +627,7 @@ impl Reader {
             next: None,
             previous: None,
             place,
-            came_from: Vec::new(),
+            came_from,
             turned: 0,
             is_saved: true,
             chapters,

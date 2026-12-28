@@ -51,7 +51,6 @@ const QUICK_SYNC: Duration = Duration::from_millis(500);
 
 /// Returns the books and adds what could not be read to the last argument.
 type Import = fn(&mut Library, &Path, Find, &mut Vec<String>) -> Result<Vec<String>>;
-type Export = fn(&Library) -> Result<String>;
 
 actions!(shelf, [OpenSettings]);
 
@@ -331,10 +330,10 @@ impl LibraryView {
         );
     }
 
-    fn export(
+    pub fn export(
         &mut self,
-        name: &'static str,
-        export: Export,
+        name: &str,
+        export: impl FnOnce(&Library) -> Result<String> + Send + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -594,6 +593,7 @@ impl LibraryView {
                 );
             }))
         });
+        type Export = fn(&Library) -> Result<String>;
         let exports: [(_, _, Export); 2] = [
             ("CSV", "Shelf.csv", Library::export_csv),
             ("JSON", "Shelf.json", Library::export_json),

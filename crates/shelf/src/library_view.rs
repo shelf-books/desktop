@@ -12,6 +12,7 @@ use crate::{
     folders::Folders,
     groups::{Group, group},
     measure::Measurement,
+    notes::{NOTES, Notes},
     pages::{self, Look, PageStyle, Typesetter},
     places::{BACK_KEY, Back, PAGES, Visit, picture},
     reader::{Reader, ReaderEvent, Request},
@@ -209,7 +210,7 @@ pub struct LibraryView {
     files: Vec<PathBuf>,
     pub librarian: Librarian,
     pub covers: Option<Arc<Covers>>,
-    is_loaded: bool,
+    pub is_loaded: bool,
     pub sort: Sort,
     pub is_grouped: bool,
     pub places: Vec<Place>,
@@ -229,7 +230,7 @@ pub struct LibraryView {
     /// Of the catalogue, see `library::Wanted`.
     pub catalogue_sort: &'static str,
     pub search: Entity<Field>,
-    searching: Task<()>,
+    pub searching: Task<()>,
     /// What the library has now. `shelf` follows as soon as it is searched.
     pub newest: Arc<Shelf>,
     /// The books that match the search, by their place on the shelf.
@@ -240,6 +241,7 @@ pub struct LibraryView {
     pub uneven: ListState,
     /// All authors, series and so on, if the visit is a list of them.
     pub values: Vec<Entry>,
+    pub notes: Notes,
     pub chosen: Option<String>,
     /// Where the chosen book is in `shown`.
     pub place: Option<usize>,
@@ -340,6 +342,7 @@ impl LibraryView {
             groups: Vec::new(),
             uneven: ListState::new(0, ListAlignment::Top, px(200.0)),
             values: Vec::new(),
+            notes: Notes::default(),
             chosen: None,
             place: None,
             selected: HashSet::new(),
@@ -446,7 +449,7 @@ impl LibraryView {
         self.ask(window, cx, work, Self::open);
     }
 
-    fn open(
+    pub fn open(
         &mut self,
         request: Option<Request>,
         window: &mut Window,
@@ -577,6 +580,10 @@ impl LibraryView {
 
     /// Searches in the background and then shows what was found.
     pub fn show_books(&mut self, cx: &mut Context<Self>) {
+        if self.visit.place == NOTES {
+            (self.shown, self.place) = (Vec::new(), None);
+            return self.find_notes(cx);
+        }
         let shelf = self.newest.clone();
         let query = self.search.read(cx).text().to_owned();
         let visit = self.visit.clone();
@@ -1271,6 +1278,7 @@ impl LibraryView {
                 None if field.is_empty() => icon!("library"),
                 None if field == CATALOGUE => icon!("search"),
                 None if field == FOR_YOU => icon!("compass"),
+                None if field == NOTES => icon!("notebook-pen"),
                 None if field.starts_with("view:") => icon!("list-filter"),
                 None => match Visit::to(field.clone()).index() {
                     Some(kind) => picture(kind),
@@ -1356,6 +1364,7 @@ impl LibraryView {
     fn head(&self, theme: Theme, window: &Window, cx: &Context<Self>) -> Div {
         let add = theme.icon_button("add", TEXTS.add_books, icon!("plus"), false);
         let count = match self.visit.index() {
+            _ if self.visit.place == NOTES => self.notes.count(),
             Some(_) => self.values.len(),
             None => self.shown.len(),
         };
@@ -1434,6 +1443,7 @@ impl LibraryView {
         }
 
         let books = match self.visit.index() {
+            _ if self.visit.place == NOTES => self.note_list(theme, cx),
             Some(_) => self.index(window, cx),
             None => self.all_books(window, cx),
         };
@@ -1442,7 +1452,7 @@ impl LibraryView {
             (None, Some(it)) => Some(it.render(&facts, right, window, cx)),
             _ => None,
         };
-        let is_list = self.visit.index().is_none();
+        let is_list = self.visit.index().is_none() && self.visit.place != NOTES;
         let middle = middle
             .child(self.head(theme, window, cx))
             .children(self.page_head(theme, cx))
@@ -1578,7 +1588,7 @@ fn places(shelf: &Shelf, views: &[View], lists: BTreeMap<String, String>) -> Vec
     let shelves = TEXTS.shelves();
     let shelves = shelves.map(|(field, name, _)| (field.into(), name.into()));
     let place = |(field, name): (String, String)| {
-        let is_shelf = ![CATALOGUE, FOR_YOU].contains(&&*field)
+        let is_shelf = ![CATALOGUE, FOR_YOU, NOTES].contains(&&*field)
             && !PAGES.map(Kind::name).contains(&&*field);
         let count = counts.get(&*field).copied().unwrap_or(0);
         let count = is_shelf.then_some(count);
@@ -1602,7 +1612,13 @@ fn places(shelf: &Shelf, views: &[View], lists: BTreeMap<String, String>) -> Vec
             count: Some(found.count()),
         }
     });
-    let places = all.chain(shelves).chain(pages).map(place).chain(views);
+    let notes = [(NOTES.into(), TEXTS.notes.into())];
+    let places = all
+        .chain(shelves)
+        .chain(pages)
+        .chain(notes)
+        .map(place)
+        .chain(views);
     let places = places.chain(lists.into_iter().map(place));
     let is_shown = |it: &Place| it.count != Some(0) || !it.field.starts_with("list:");
     places.filter(is_shown).collect()

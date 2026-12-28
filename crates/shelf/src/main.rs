@@ -39,6 +39,7 @@ mod folders;
 mod groups;
 mod library_view;
 mod measure;
+mod notes;
 mod pages;
 mod places;
 mod reader;
