@@ -720,7 +720,11 @@ fn imports_calibre_without_changing_it() {
         let (folder, mut library) = new_library();
         let root = calibre(&folder);
         let database = fs::read(root.join("metadata.db")).unwrap();
-        let items = library.import_calibre(&root, copy, &nothing).unwrap();
+        let mut failed = Vec::new();
+        let items = library
+            .import_calibre(&root, copy, &nothing, &mut failed)
+            .unwrap();
+        assert_eq!(failed, ["Trap"]);
 
         let salt = library.store.item(&items[0]).unwrap();
         assert_eq!(salt["author"], "Weber, Jonas, Ada Lindholm");
@@ -738,7 +742,9 @@ fn imports_calibre_without_changing_it() {
         assert_eq!(field(&library, &items[1], "file"), Value::Null, "outside");
 
         assert_eq!(
-            library.import_calibre(&root, copy, &nothing).unwrap(),
+            library
+                .import_calibre(&root, copy, &nothing, &mut failed)
+                .unwrap(),
             items
         );
         assert_eq!(library.shelf(Order::Added).unwrap().books.len(), 2);

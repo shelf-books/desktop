@@ -42,7 +42,8 @@ const SYNC_DELAY: Duration = Duration::from_secs(2);
 /// What the user hardly notices while the window closes.
 const QUICK_SYNC: Duration = Duration::from_millis(500);
 
-type Import = fn(&mut Library, &Path, Find) -> Result<Vec<String>>;
+/// Returns the books and adds what could not be read to the last argument.
+type Import = fn(&mut Library, &Path, Find, &mut Vec<String>) -> Result<Vec<String>>;
 type Export = fn(&Library) -> Result<String>;
 
 actions!(shelf, [OpenSettings]);
@@ -251,7 +252,13 @@ impl LibraryView {
                     }
                     covers.catalogue.find(isbn, title, author)
                 };
-                let books = import(library, &path, &find)?.len();
+                let mut failed = Vec::new();
+                let books = import(library, &path, &find, &mut failed)?.len();
+                if !failed.is_empty() {
+                    let failed = failed.join(", ");
+                    let message = format!("{}: {failed}", TEXTS.not_added);
+                    return Ok(Some(Message::Failed(message.into())));
+                }
                 let message = format!("{}: {books}", TEXTS.imported);
                 Ok(Some(Message::Done(message.into())))
             },
@@ -486,7 +493,7 @@ impl LibraryView {
     fn files_section(&self, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
         let imports: [(_, _, Import); 2] = [
             (TEXTS.calibre, true, import_calibre),
-            (TEXTS.reading_lists, false, Library::import_csv),
+            (TEXTS.reading_lists, false, import_csv),
         ];
         let imports = imports.map(|(label, is_folder, import)| {
             let button = text_button(theme, label, label);
@@ -589,9 +596,19 @@ fn import_calibre(
     library: &mut Library,
     folder: &Path,
     find: Find,
+    failed: &mut Vec<String>,
 ) -> Result<Vec<String>> {
     ensure!(folder.join("metadata.db").is_file(), TEXTS.not_calibre);
-    library.import_calibre(folder, true, find)
+    library.import_calibre(folder, true, find, failed)
+}
+
+fn import_csv(
+    library: &mut Library,
+    path: &Path,
+    find: Find,
+    _: &mut Vec<String>,
+) -> Result<Vec<String>> {
+    library.import_csv(path, find)
 }
 
 fn credits_section(theme: Theme) -> Stateful<Div> {
@@ -698,7 +715,7 @@ mod tests {
         let path = folder.join("books.csv");
         fs::write(&path, content).unwrap();
         view.update_in(cx, |view, window, cx| {
-            view.import(path, Library::import_csv, window, cx);
+            view.import(path, import_csv, window, cx);
         });
         wait(view, cx, |view| {
             matches!(view.message, Some(Message::Done(_)))
