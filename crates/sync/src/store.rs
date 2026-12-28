@@ -3,12 +3,20 @@
 
 use crate::{Error, now};
 use anyhow::{Result, ensure};
-use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
+use rusqlite::{
+    Connection, ErrorCode, OptionalExtension, Row, TransactionBehavior, params,
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    thread::sleep,
+    time::{Duration, Instant},
+};
 
 const LATEST_FROM_NOW: i64 = 5 * 60 * 1000;
+const LONGEST_WAIT: Duration = Duration::from_secs(5);
 
 // A batch ends with the change that passes its limit, so both together have to fit into
 // one message.
@@ -45,7 +53,14 @@ pub struct Store {
 impl Store {
     pub fn open(path: &Path, device: &str) -> Result<Store> {
         let mut connection = Connection::open(path)?;
-        connection.execute_batch(include_str!("schema.sql"))?;
+        let start = Instant::now();
+
+        // SQLite waits for other connections by itself, except while one turns WAL on.
+        while let Err(error) = connection.execute_batch(include_str!("schema.sql")) {
+            let is_busy = error.sqlite_error_code() == Some(ErrorCode::DatabaseBusy);
+            ensure!(is_busy && start.elapsed() < LONGEST_WAIT, error);
+            sleep(Duration::from_millis(10));
+        }
 
         // A transaction that reads before it writes fails if another one wrote meanwhile.
         connection.set_transaction_behavior(TransactionBehavior::Immediate);

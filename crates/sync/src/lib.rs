@@ -12,14 +12,17 @@ mod tests;
 use anyhow::{Result, bail, ensure};
 use connection::{Session, advance};
 use devices::Devices;
-use files::Transfer;
+use files::{Find, Transfer};
 use iroh::SecretKey;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, SystemTime},
 };
 pub use store::{Change, Have, Stamped, Store};
@@ -89,6 +92,8 @@ struct Inner {
     devices: Devices,
     session: Mutex<Option<Session>>,
     transfers: Mutex<HashMap<String, Transfer>>,
+    find: Mutex<Find>,
+    uses_internet: AtomicBool,
     /// What each device has of each library, so nothing goes back to where it came from.
     known: Mutex<HashMap<(String, String), Have>>,
     /// Tells that a library has new changes.
@@ -96,6 +101,7 @@ struct Inner {
     /// Tells that trying to connect again is worth it.
     awake: watch::Sender<()>,
     stop: Mutex<CancellationToken>,
+    offer: Mutex<CancellationToken>,
 }
 
 #[derive(Deserialize)]
@@ -146,10 +152,13 @@ impl Sync {
             devices,
             session: Mutex::default(),
             transfers: Mutex::default(),
+            find: Mutex::new(Arc::new(|_| None)),
+            uses_internet: AtomicBool::new(true),
             known: Mutex::default(),
             changed: watch::Sender::default(),
             awake: watch::Sender::default(),
             stop: Mutex::default(),
+            offer: Mutex::default(),
         };
         Ok(Sync {
             inner: Arc::new(inner),
@@ -200,6 +209,12 @@ impl Sync {
         })
     }
 
+    /// Without the internet, devices only meet in the local network. Applies to the next
+    /// `offer` and `start`, because an open endpoint keeps its relays and port mapping.
+    pub fn use_internet(&self, is_on: bool) {
+        self.inner.uses_internet.store(is_on, Ordering::Relaxed);
+    }
+
     /// Stays connected to all paired devices.
     pub fn start(&self) -> Result<()> {
         self.runtime.block_on(self.inner.clone().start())
@@ -222,13 +237,21 @@ impl Sync {
     }
 
     /// Shows a code and waits for one device. `choose` gets its name and returns the
-    /// libraries it may use, or none to refuse it.
+    /// libraries it may use, or none to refuse it. It may block while the user thinks.
     pub fn offer(
         &self,
         show: impl FnOnce(&str),
         choose: impl FnOnce(&str) -> Vec<Library>,
     ) -> Result<()> {
-        self.wait(self.inner.offer(show, choose))
+        let cancel = lock(&self.inner.stop).child_token();
+        *lock(&self.inner.offer) = cancel.clone();
+        self.runtime
+            .block_on(self.inner.offer(show, choose, cancel))
+    }
+
+    /// Ends the offer that waits, at the latest when its `choose` returns.
+    pub fn cancel_offer(&self) {
+        lock(&self.inner.offer).cancel();
     }
 
     /// Pairs by the code of another device. Returns its name and the libraries it shares.
@@ -240,8 +263,14 @@ impl Sync {
     pub fn set(&self, library: &str, changes: Vec<Change>) -> Result<()> {
         ensure!(!self.inner.devices.is_read_only(library)?, Error::ReadOnly);
         self.inner.store(library)?.set(changes)?;
-        self.inner.changed.send_replace(());
+        self.library_changed();
         Ok(())
+    }
+
+    /// For an app that writes to the `Store` of a library itself: call it after each
+    /// write, so other devices get the changes.
+    pub fn library_changed(&self) {
+        self.inner.changed.send_replace(());
     }
 
     /// Waits for changes of other devices. Returns up to 1,000 and the next `after`.

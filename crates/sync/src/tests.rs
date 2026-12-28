@@ -100,7 +100,7 @@ fn error<T: std::fmt::Debug>(result: Result<T>) -> Error {
 /// Asks like a program that ignores all rules of this crate.
 fn ask(key: SecretKey, target: &Sync, request: &Request) -> Result<Value> {
     target.runtime.block_on(async {
-        let endpoint = bind(key, b"none").await?;
+        let endpoint = bind(key, b"none", false).await?;
         let target: EndpointId = target.inner.key.public();
         let connection = endpoint.connect(address(target), b"shelf/sync/1").await?;
         let (mut send, mut receive) = connection.open_bi().await?;
@@ -166,7 +166,7 @@ fn the_temporary_key_is_not_enough_to_pair() {
     let (offered, ()) = meet(&computer, library(Right::Work), |code| {
         computer.runtime.block_on(async {
             let target = temporary_key(&code.replace('-', "")).public();
-            let endpoint = bind(SecretKey::generate(), b"none").await.unwrap();
+            let endpoint = bind(SecretKey::generate(), b"none", false).await.unwrap();
             for _ in 0..10 {
                 let connecting = endpoint.connect(address(target), b"shelf/pair/1");
                 let connection = connecting.await.unwrap();
@@ -186,6 +186,72 @@ fn stop_ends_what_waits() {
     let (computer, _folder) = device("Computer");
     let (offered, ()) = meet(&computer, library(Right::Work), |_| computer.stop());
     assert_eq!(error(offered), Error::Cancelled);
+}
+
+#[test]
+fn an_offer_ends_alone_and_pairs_nobody_afterwards() {
+    let (computer, _folder) = device("Computer");
+    let (phone, _folder) = device("Phone");
+    let (offered, ()) =
+        meet(&computer, library(Right::Work), |_| computer.cancel_offer());
+    assert_eq!(error(offered), Error::Cancelled);
+
+    let (sender, receiver) = mpsc::channel();
+    let show = move |code: &str| sender.send(code.to_owned()).unwrap();
+    let choose = |_: &str| {
+        computer.cancel_offer();
+        library(Right::Work)
+    };
+    thread::scope(|scope| {
+        let offer = scope.spawn(|| computer.offer(show, choose));
+        assert_eq!(error(phone.pair(&receiver.recv().unwrap())), Error::Refused);
+        assert_eq!(error(offer.join().unwrap()), Error::Cancelled);
+    });
+    assert!(computer.devices().unwrap().is_empty());
+
+    pair(&computer, &phone, Right::Work);
+}
+
+#[test]
+fn other_devices_sync_while_the_user_thinks() {
+    let (computer, _folder) = device("Computer");
+    let (phone, _folder) = device("Phone");
+    let (guest, _folder) = device("Guest");
+    pair(&computer, &phone, Right::Work);
+
+    let (sender, receiver) = mpsc::channel();
+    let show = move |code: &str| sender.send(code.to_owned()).unwrap();
+    let choose = |_: &str| {
+        set(&computer, "title", json!("Momo")).unwrap();
+        until("a change while choosing", || get(&phone, "title") == "Momo");
+        library(Right::Read)
+    };
+    thread::scope(|scope| {
+        let offer = scope.spawn(|| computer.offer(show, choose));
+        let (_, libraries) = guest.pair(&receiver.recv().unwrap()).unwrap();
+        assert_eq!(libraries, library(Right::Read));
+        offer.join().unwrap().unwrap();
+    });
+}
+
+#[test]
+fn changes_the_app_stores_itself_arrive_live() {
+    let (computer, _folder) = device("Computer");
+    let (phone, _folder) = device("Phone");
+    pair(&computer, &phone, Right::Work);
+    set(&computer, "title", json!("Momo")).unwrap();
+    until("first changes", || get(&phone, "title") == "Momo");
+
+    let set = [("rating".to_owned(), json!(4))].into_iter().collect();
+    let item = "work:1".into();
+    let changes = vec![Change {
+        item,
+        set,
+        time: None,
+    }];
+    computer.inner.store(LIBRARY).unwrap().set(changes).unwrap();
+    computer.library_changed();
+    until("a change of the app", || get(&phone, "rating") == 4);
 }
 
 #[test]
@@ -264,6 +330,33 @@ fn a_file_continues_after_an_interruption() {
 }
 
 #[test]
+fn the_app_is_asked_only_for_files_a_device_may_have() {
+    let (computer, folder) = device("Computer");
+    let (phone, _folder) = device("Phone");
+    pair(&computer, &phone, Right::Read);
+    until("connection", || phone.devices().unwrap()[0].connected);
+
+    let [shared, moved, target] =
+        ["shared.epub", "moved.epub", "copy.epub"].map(|name| folder.path().join(name));
+    fs::write(&shared, "Momo").unwrap();
+    let sha256 = computer.share_file(&shared).unwrap();
+    fs::rename(&shared, &moved).unwrap();
+
+    let (sender, asked) = mpsc::channel();
+    computer.find_files_with(move |sha256| {
+        sender.send(sha256.to_owned()).unwrap();
+        Some(moved.clone())
+    });
+    assert_eq!(error(phone.fetch_file(&sha256, &target)), Error::NotFound);
+    assert!(asked.try_recv().is_err());
+
+    set(&computer, "file", json!(sha256)).unwrap();
+    phone.fetch_file(&sha256, &target).unwrap();
+    assert_eq!(asked.try_recv().unwrap(), sha256);
+    assert_eq!(fs::read(&target).unwrap(), b"Momo");
+}
+
+#[test]
 fn unknown_and_removed_devices_get_nothing() {
     let (computer, _folder) = device("Computer");
     let (phone, _folder) = device("Phone");
@@ -320,7 +413,7 @@ fn a_device_that_may_only_read_changes_nothing() {
         .missing(&Have::new(), 9)
         .unwrap();
     second.inner.store(LIBRARY).unwrap().merge(&stolen).unwrap();
-    phone.inner.changed.send_replace(());
+    phone.library_changed();
     set(&second, "title", json!("Momo")).unwrap();
 
     until("other changes", || get(&computer, "title") == "Momo");

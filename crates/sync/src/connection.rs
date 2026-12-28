@@ -6,12 +6,12 @@ use anyhow::{Result, ensure};
 use iroh::{
     Endpoint, EndpointAddr, EndpointId, RelayConfig, RelayMap, RelayMode, RelayUrl,
     SecretKey,
-    endpoint::{Connection, Incoming, RecvStream, SendStream, presets},
+    endpoint::{Connection, Incoming, PortmapperConfig, RecvStream, SendStream, presets},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     collections::HashMap,
-    sync::Arc,
+    sync::{Arc, atomic::Ordering},
     time::{Duration, Instant},
 };
 use tokio::{select, task::AbortHandle, task::JoinSet, time::sleep};
@@ -67,7 +67,7 @@ impl Inner {
         if self.endpoint().is_some() {
             return Ok(());
         }
-        let endpoint = bind(self.key.clone(), PROTOCOL).await?;
+        let endpoint = self.bind(self.key.clone(), PROTOCOL).await?;
         let peers = HashMap::new();
         *lock(&self.session) = Some(Session {
             endpoint: endpoint.clone(),
@@ -79,6 +79,10 @@ impl Inner {
             self.stay_connected(&device)?;
         }
         Ok(())
+    }
+
+    pub async fn bind(&self, key: SecretKey, protocol: &[u8]) -> Result<Endpoint> {
+        bind(key, protocol, self.uses_internet.load(Ordering::Relaxed)).await
     }
 
     pub fn endpoint(&self) -> Option<Endpoint> {
@@ -324,7 +328,8 @@ pub async fn receive_message<T: DeserializeOwned>(
     Ok(serde_json::from_slice(&bytes)?)
 }
 
-/// With all relays, because the other device can be at any of them.
+/// With all relays, because the other device can be at any of them. An endpoint without
+/// relays ignores them.
 pub fn address(device: EndpointId) -> EndpointAddr {
     let relays: Vec<_> = relays().urls();
     relays
@@ -332,15 +337,20 @@ pub fn address(device: EndpointId) -> EndpointAddr {
         .fold(device.into(), EndpointAddr::with_relay_url)
 }
 
-pub async fn bind(key: SecretKey, protocol: &[u8]) -> Result<Endpoint> {
-    let relay_mode = match cfg!(test) {
-        true => RelayMode::Disabled,
-        false => RelayMode::Custom(relays()),
+pub async fn bind(
+    key: SecretKey,
+    protocol: &[u8],
+    uses_internet: bool,
+) -> Result<Endpoint> {
+    let (relay_mode, port_mapping) = match uses_internet && !cfg!(test) {
+        true => (RelayMode::Custom(relays()), PortmapperConfig::default()),
+        false => (RelayMode::Disabled, PortmapperConfig::Disabled),
     };
     let endpoint = Endpoint::builder(presets::Minimal)
         .secret_key(key)
         .alpns(vec![protocol.to_vec()])
         .relay_mode(relay_mode)
+        .portmapper_config(port_mapping)
         .bind()
         .await?;
 

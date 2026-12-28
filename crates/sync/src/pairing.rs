@@ -3,7 +3,7 @@
 
 use crate::{
     Error, Inner, Library,
-    connection::{address, bind, receive_message, send_message},
+    connection::{address, receive_message, send_message},
 };
 use anyhow::{Result, bail, ensure};
 use argon2::{Algorithm, Argon2, Params, Version};
@@ -14,6 +14,7 @@ use iroh::{
 use serde::{Deserialize, Serialize};
 use std::{sync::Arc, time::Duration};
 use tokio::time::timeout;
+use tokio_util::sync::CancellationToken;
 
 const PROTOCOL: &[u8] = b"shelf/pair/1";
 const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -51,11 +52,12 @@ impl Inner {
         self: &Arc<Self>,
         show: impl FnOnce(&str),
         choose: impl FnOnce(&str) -> Vec<Library>,
+        cancel: CancellationToken,
     ) -> Result<()> {
         let random: [u8; CODE_LENGTH] = rand::random();
         let code = random.map(|byte| ALPHABET[byte as usize % 32] as char);
         let key = temporary_key(&String::from_iter(code));
-        let endpoint = bind(key.clone(), PROTOCOL).await?;
+        let endpoint = self.bind(key.clone(), PROTOCOL).await?;
         show(
             &code
                 .chunks(4)
@@ -64,10 +66,11 @@ impl Inner {
                 .join("-"),
         );
 
-        let guest = timeout(VALID, self.wait_for_guest(&endpoint, &key)).await;
-        let result = match guest {
-            Ok(Some(guest)) => self.welcome(guest, choose).await,
-            _ => Err(Error::WrongCode.into()),
+        let guest = timeout(VALID, self.wait_for_guest(&endpoint, &key));
+        let result = match cancel.run_until_cancelled(guest).await {
+            Some(Ok(Some(guest))) => self.welcome(guest, choose, &cancel).await,
+            Some(_) => Err(Error::WrongCode.into()),
+            None => Err(Error::Cancelled.into()),
         };
         endpoint.close().await;
         result
@@ -78,7 +81,7 @@ impl Inner {
         let running = self.endpoint();
         let endpoint = match &running {
             Some(endpoint) => endpoint.clone(),
-            None => bind(self.key.clone(), PROTOCOL).await?,
+            None => self.bind(self.key.clone(), PROTOCOL).await?,
         };
 
         let result = self.join(&endpoint, &key).await;
@@ -122,8 +125,15 @@ impl Inner {
         self: &Arc<Self>,
         mut guest: Guest,
         choose: impl FnOnce(&str) -> Vec<Library>,
+        cancel: &CancellationToken,
     ) -> Result<()> {
         let libraries = choose(&guest.name);
+        ensure!(!cancel.is_cancelled(), Error::Cancelled);
+
+        // Otherwise a phone that gave up meanwhile would stay in the list of devices.
+        let is_gone = guest.connection.close_reason().is_some();
+        ensure!(!is_gone, Error::Offline);
+
         let is_refused = libraries.is_empty();
         let id = guest.id.to_string();
         if !is_refused {
