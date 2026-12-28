@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 use crate::{
-    Catalogue, Fields, Found, Library, author_of,
+    Catalogue, Fields, Found, Library,
+    about::is_missing,
+    author_of,
     catalogue::cover_address,
     change, fields,
     folder::{MAX_COVER, is_cover_address},
@@ -18,6 +20,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
+    fmt,
     fs::{self, File},
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -49,6 +52,18 @@ pub enum Cover {
     Online(String),
 }
 
+/// There is no picture, which stays so, unlike an error of the network.
+#[derive(Debug)]
+pub struct NoCover;
+
+impl fmt::Display for NoCover {
+    fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        formatter.write_str("The book has no cover")
+    }
+}
+
+impl std::error::Error for NoCover {}
+
 /// The books of the library by the hash of their file and by title and author.
 pub(crate) struct Known {
     pub files: HashMap<String, String>,
@@ -69,14 +84,17 @@ impl Cover {
     pub fn load(&self, catalogue: &Catalogue) -> Result<Vec<u8>> {
         match self {
             Cover::Picture(path) => read(path, MAX_COVER),
-            Cover::Online(address) => catalogue.picture(address),
+            Cover::Online(address) => match catalogue.picture(address) {
+                Err(error) if is_missing(&error) => bail!(NoCover),
+                picture => picture,
+            },
             Cover::Book(path) => {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
                 let book = formats::open(read(path, MAX_BOOK)?, &name)?;
                 match (book.cover, book.content) {
                     (Some(cover), _) => Ok(cover),
                     (None, Content::Pages(pages)) => pages.cover(),
-                    (None, Content::Text(_)) => bail!("The book has no cover"),
+                    (None, Content::Text(_)) => bail!(NoCover),
                 }
             }
         }
@@ -186,7 +204,7 @@ impl Library {
         let (removed, same) = (self.removed()?, self.same()?);
         let mut files = self.texts("file")?;
         files.retain(|book, hash| {
-            is_hash(hash) && !removed.contains(book) && !same.contains_key(book)
+            is_hash(hash) && !removed.contains(book) && follow(&same, book) == book
         });
 
         let missing = self.never_here(files.into_iter().collect())?;
@@ -294,10 +312,13 @@ impl Library {
         let hash = sha256(&bytes);
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let mut about = Fields::new();
+        let mut has_cover = true;
         let book = match known.files.contains_key(&hash) {
             true => Fields::new(),
             false => {
                 let book = formats::open(bytes, &name)?;
+                has_cover =
+                    book.cover.is_some() || matches!(book.content, Content::Pages(_));
                 about.insert("series".into(), book.series.into());
                 about.insert("volume".into(), book.volume.into());
                 about.extend(subjects(&book.subjects));
@@ -315,7 +336,12 @@ impl Library {
             is_copied: true,
             about,
         };
-        self.put(known, book, Some(source), None, find)
+        let item = self.put(known, book, Some(source), None, find)?;
+        // The catalogue can have a cover for all others.
+        if !has_cover && item.starts_with("book:") {
+            self.note_cover(&item, false)?;
+        }
+        Ok(item)
     }
 
     /// Records a book and fills only fields that are still empty if it is known.
@@ -534,7 +560,8 @@ pub(crate) fn open_index(path: &Path) -> Result<Connection> {
          CREATE TABLE IF NOT EXISTS tags (
              slug TEXT PRIMARY KEY, label TEXT, category TEXT
          ) WITHOUT ROWID;
-         CREATE TABLE IF NOT EXISTS seen (path TEXT PRIMARY KEY) WITHOUT ROWID;",
+         CREATE TABLE IF NOT EXISTS seen (path TEXT PRIMARY KEY) WITHOUT ROWID;
+         CREATE TABLE IF NOT EXISTS uncovered (item TEXT PRIMARY KEY) WITHOUT ROWID;",
     )?;
     Ok(connection)
 }

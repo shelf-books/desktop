@@ -3,6 +3,7 @@
 
 use crate::{
     Tag,
+    care::urgency,
     catalogue::{Found, author_of},
 };
 use jiff::civil::Date;
@@ -42,6 +43,12 @@ pub struct Book {
     /// Only its beginning.
     pub description: String,
     pub has_file: bool,
+    pub has_cover: bool,
+    /// Who has it, empty if nobody.
+    pub lent_to: String,
+    pub lent_on: i64,
+    /// The same for books that are probably one, and 0 for all others.
+    pub twin: usize,
 }
 
 /// From when to when a book was read.
@@ -73,13 +80,15 @@ pub enum Kind {
     Finished,
     /// The same, but any on which it was being read. Only statistics lead there.
     Reading,
+    /// Why it needs care, such as `lent`, `twice` or `author` if that is missing.
+    Care,
 }
 
 pub const LENGTHS: [i64; 4] = [1, 150, 300, 500];
 
 impl Kind {
     /// What books can be filtered by.
-    pub const FILTERS: [Kind; 10] = [
+    pub const FILTERS: [Kind; 11] = [
         Kind::Author,
         Kind::Series,
         Kind::Category,
@@ -90,6 +99,7 @@ impl Kind {
         Kind::Shelf,
         Kind::Length,
         Kind::Finished,
+        Kind::Care,
     ];
 
     pub fn name(self) -> &'static str {
@@ -105,6 +115,7 @@ impl Kind {
             Kind::Length => "length",
             Kind::Finished => "finished",
             Kind::Reading => "reading",
+            Kind::Care => "care",
         }
     }
 
@@ -150,6 +161,7 @@ impl Book {
                     period(value).is_some_and(|it| self.is_finished_in(&it))
                 }
                 Kind::Reading => period(value).is_some_and(|it| self.is_read_in(&it)),
+                Kind::Care => self.care().any(|it| it == value),
                 _ => self.values(kind).any(|it| it == value),
             };
         }
@@ -217,6 +229,7 @@ impl Book {
                 Box::new(years.into_iter().map(|it| it.to_string()))
             }
             Kind::Reading => Box::new(iter::empty()),
+            Kind::Care => Box::new(self.care().map(str::to_owned)),
             Kind::Decade => number(self.year / 10 * 10),
             Kind::Rating => number(self.rating),
         }
@@ -313,6 +326,8 @@ pub struct Shelf {
     pub tags: HashMap<String, Tag>,
     /// All authors, series, categories and tags without case and accents.
     names: OnceLock<Vec<(String, Value)>>,
+    /// How many books were removed and are not among these.
+    pub removed: usize,
 }
 
 impl Shelf {
@@ -367,6 +382,7 @@ impl Shelf {
             line_ends,
             tags,
             names: OnceLock::new(),
+            removed: 0,
         }
     }
 
@@ -421,6 +437,9 @@ impl Shelf {
             })
             .collect();
         values.sort_by_cached_key(|it| (Reverse(it.count), plain(&it.label)));
+        if kind == Kind::Care {
+            values.sort_by_key(|it| urgency(&it.value));
+        }
         values
     }
 

@@ -258,6 +258,7 @@ impl LibraryView {
 
     fn show_restored(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // What is shown there is from before, and it must not be saved again.
+        self.close_comparison(cx);
         self.drop_details(cx);
         (self.chosen, self.place, self.several) = (None, None, None);
         self.selected.clear();

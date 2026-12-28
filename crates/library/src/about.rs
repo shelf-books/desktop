@@ -92,7 +92,7 @@ impl Catalogue {
     }
 }
 
-fn is_missing(error: &anyhow::Error) -> bool {
+pub(crate) fn is_missing(error: &anyhow::Error) -> bool {
     let error = error.downcast_ref::<ureq::Error>();
     matches!(error, Some(ureq::Error::StatusCode(404)))
 }

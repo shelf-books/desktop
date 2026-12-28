@@ -6,6 +6,7 @@
 
 mod about;
 mod backup;
+mod care;
 mod catalogue;
 mod check;
 mod files;
@@ -23,7 +24,7 @@ pub use about::{About, Tag, tag};
 pub use backup::Backup;
 pub use catalogue::{Catalogue, Found, Wanted, author_of};
 pub use check::FileState;
-pub use files::{Cover, Find, find_books, replace_file};
+pub use files::{Cover, Find, NoCover, find_books, replace_file};
 pub use notes::{Note, NoteKind, markdown};
 pub use recommend::{Own, Reason, Suggestion};
 pub use shelf::{
@@ -35,6 +36,7 @@ pub use views::View;
 pub use watch::{Looked, SETTLED, Watch};
 
 use anyhow::Result;
+use files::isbn13;
 use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
 use rusqlite::Connection;
 use serde_json::{Map, Value, json};
@@ -96,11 +98,22 @@ impl Library {
     }
 
     pub fn shelf(&self, sort: impl Into<Sort>) -> Result<Shelf> {
+        self.read_shelf(sort.into(), false)
+    }
+
+    /// The books that were removed and can be brought back.
+    pub fn removed_books(&self, sort: impl Into<Sort>) -> Result<Shelf> {
+        self.read_shelf(sort.into(), true)
+    }
+
+    fn read_shelf(&self, sort: Sort, is_removed: bool) -> Result<Shelf> {
         let removed = self.removed()?;
+        let uncovered = self.uncovered()?;
         let same = self.same()?;
         let fields = [
             "title", "author", "shelf", "added", "language", "rating", "series",
-            "volume", "year", "pages", "file", "finished", "started",
+            "volume", "year", "pages", "file", "finished", "started", "isbn", "cover",
+            "coverUrl", "lentTo", "lentOn",
         ];
         let (path, device) = (&self.path, &self.device);
         let read = |field| sorted(&Store::open(path, device)?, field);
@@ -111,7 +124,7 @@ impl Library {
             (found, abouts)
         });
         let mut values = found.into_iter().collect::<Result<Vec<_>>>()?;
-        let (titles, others) = values.split_first_mut().expect("there are thirteen");
+        let (titles, others) = values.split_first_mut().expect("there are eighteen");
         let [
             authors,
             shelves,
@@ -125,9 +138,14 @@ impl Library {
             files,
             finished,
             started,
+            isbns,
+            covers,
+            addresses,
+            borrowers,
+            lent,
         ] = others
         else {
-            unreachable!("there are thirteen")
+            unreachable!("there are eighteen")
         };
         let (mut abouts, tags) = (abouts?.into_iter().peekable(), self.tags()?);
         // Many books share few tags.
@@ -174,9 +192,15 @@ impl Library {
         };
 
         let mut books = Vec::new();
+        let mut numbers = Vec::new();
+        let mut others = 0;
         for (item, title) in titles {
             let is_merged = same.contains_key(&item) && follow(&same, &item) != item;
-            if !is_book(&item) || is_merged || removed.contains(&item) {
+            if !is_book(&item) || is_merged {
+                continue;
+            }
+            if removed.contains(&item) != is_removed {
+                others += 1;
                 continue;
             }
             let about = take(&mut abouts, &item);
@@ -204,6 +228,14 @@ impl Library {
             let earlier = earlier.remove(&item).into_iter().flatten().chain(last);
             let mut readings: Vec<_> = earlier.filter_map(reading).collect();
             readings.sort_unstable();
+            let file = into_text(take(files, &item));
+            let has_file = !file.is_empty();
+            let isbn = into_text(take(isbns, &item));
+            numbers.push([file, isbn13(&isbn).unwrap_or_default()]);
+            let is_chosen =
+                !take(covers, &item).is_null() | !take(addresses, &item).is_null();
+            // Else it is one until it was looked for.
+            let can_have_cover = has_file || item.starts_with("work:");
             books.push(Book {
                 title: into_text(title),
                 author: into_text(take(authors, &item)),
@@ -212,7 +244,11 @@ impl Library {
                 lists: lists.remove(&item).unwrap_or_default(),
                 language: into_text(take(languages, &item)),
                 rating: take(ratings, &item).as_i64().unwrap_or(0),
-                has_file: !take(files, &item).is_null(),
+                has_file,
+                has_cover: is_chosen || can_have_cover && !uncovered.contains(&item),
+                lent_to: into_text(take(borrowers, &item)),
+                lent_on: take(lent, &item).as_i64().unwrap_or(0),
+                twin: 0,
                 series,
                 volume,
                 tags,
@@ -224,7 +260,12 @@ impl Library {
                 item,
             });
         }
-        Ok(Shelf::new(books, sort.into(), tags))
+        if !is_removed {
+            care::find_twins(&mut books, &numbers);
+        }
+        let mut shelf = Shelf::new(books, sort, tags);
+        shelf.removed = if is_removed { 0 } else { others };
+        Ok(shelf)
     }
 
     /// Records what the user changed, as one step for `undo`.
@@ -392,12 +433,7 @@ impl Library {
         self.change(changes.collect())
     }
 
-    /// Makes two books one. What `into` does not know yet is taken from `book`.
-    pub fn merge(&mut self, book: &str, into: &str) -> Result<()> {
-        let changes = self.merged(&self.everything()?, book, into, None)?;
-        self.change(changes)
-    }
-
+    /// Makes two books one, as another device did. The age of every field stays.
     fn merged(
         &self,
         all: &BTreeMap<String, Timed>,
@@ -411,9 +447,11 @@ impl Library {
         }
 
         let known = self.store.item(into)?;
+        let has_other_file = care::has_other_file(&known, &self.store.item(book)?);
         let mut changes = vec![change(book, json!({ "same": into }), time)];
         for (name, (time, value)) in all.get(book).into_iter().flatten() {
-            let is_own = ["same", "removed"].contains(&name.as_str());
+            let is_own = ["same", "removed"].contains(&name.as_str())
+                || name == "position" && has_other_file;
             // The type belongs to the file, so it is never taken without it.
             let needed = if name == "fileType" { "file" } else { name };
             if !is_own && !known.contains_key(needed) {

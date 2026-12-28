@@ -12,6 +12,14 @@ What changed for people who use Shelf for desktop.
 - **Goals** for pages a day and books a year, also for a category or a list.
 - **Year in review**: a year of reading on one picture, to save and share.
 - **Covers** no longer stay half grey if they are shown while they are saved.
+- **Keep an eye on**: one new place in the side bar, which only appears if there is something
+  to do. It shows lent books, those that are probably there twice, books the catalogue does
+  not know or that have no author, cover or file, and removed books.
+- **Books that are there twice**: compare them side by side and keep one of them, which gets
+  the notes, highlights, lists and files of the others. One step takes it back.
+- **Removed books** can be brought back at any time, also after a restart.
+- **Lent books**: note who has a book and since when, also as a column of the table.
+- **Look up in the catalogue**: tries again to recognise a book after you corrected its title.
 - **Windows**: settings and the files for Shelf for Android are also saved while another
   program, such as a virus scanner, reads them.
 - **Footnotes** open beside the place that mentions them, without leaving the page.

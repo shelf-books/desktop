@@ -34,6 +34,10 @@ pub struct Download {
 impl LibraryView {
     /// The fields of a book that is only in the catalogue.
     pub fn found_fields(&self, item: &str) -> Option<Map<String, Value>> {
+        // These are still in the library, with all their fields.
+        if self.visit.is_removed() {
+            return None;
+        }
         let details = self.details.iter().filter(|it| it.is_new);
         if let Some(details) = details.into_iter().find(|it| it.item == item) {
             return Some(details.fields().clone());

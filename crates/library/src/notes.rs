@@ -67,10 +67,16 @@ impl Library {
         let (same, removed) = (self.same()?, self.removed()?);
         let mut found = Vec::new();
         for field in ["notes", "review"] {
-            for (book, note) in self.texts(field)? {
-                if is_book(&book) && !note.trim().is_empty() {
-                    let fields = Fields::from_iter([("note".into(), note.into())]);
-                    found.push((NoteKind::Book, book, fields));
+            let texts = self.texts(field)?;
+            for (book, note) in &texts {
+                let whole = follow(&same, book);
+                let of_whole = texts.get(whole).filter(|_| whole != book);
+                // Merging already gave it to the book that stayed.
+                let is_double = of_whole.is_some_and(|it| it.contains(note.as_str()));
+                if is_book(book) && !note.trim().is_empty() && !is_double {
+                    let note = note.as_str().into();
+                    let fields = Fields::from_iter([("note".into(), note)]);
+                    found.push((NoteKind::Book, book.clone(), fields));
                 }
             }
         }

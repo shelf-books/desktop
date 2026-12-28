@@ -309,7 +309,7 @@ impl Catalogue {
                 decades.map(|it| json!({ "name": it })).collect()
             }
             Kind::Rating | Kind::Shelf | Kind::Length => Vec::new(),
-            Kind::Finished | Kind::Reading => Vec::new(),
+            Kind::Finished | Kind::Reading | Kind::Care => Vec::new(),
         };
         let is_named = matches!(kind, Kind::Author | Kind::Series);
         let query = plain(query.trim());

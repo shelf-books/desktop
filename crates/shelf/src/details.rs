@@ -6,6 +6,7 @@ use crate::{
     field::{Field, FieldEvent},
     filters::Menu,
     library_view::LibraryView,
+    settings::text_button,
     texts::TEXTS,
     theme::{GAP, SERIF, Theme, icon},
 };
@@ -22,7 +23,7 @@ pub const LARGE_COVER_WIDTH: f32 = 220.0;
 const COVER_WIDTH: f32 = 160.0;
 const LEFT_COLUMN: f32 = 260.0;
 const TEXT_WIDTH: f32 = 720.0;
-const LABEL_WIDTH: f32 = 104.0;
+pub const LABEL_WIDTH: f32 = 104.0;
 /// Below this the page of a book has one column.
 const TWO_COLUMNS: f32 = 640.0;
 /// So many are shown at the side.
@@ -56,6 +57,12 @@ pub struct Details {
     pub is_edited: bool,
     /// In the catalogue, but not in the library.
     pub is_new: bool,
+    /// In neither, until it is brought back.
+    pub is_removed: bool,
+    /// See `Book::twin`.
+    has_twin: bool,
+    /// Of books that became this one, see `Library::other_files`.
+    pub other_files: Vec<(String, String)>,
     /// What the catalogue knows, see `Catalogue::work`.
     pub work: Value,
     /// Shows the whole description and all editions.
@@ -95,6 +102,9 @@ impl Details {
             cover: Picture::Loading,
             is_edited: false,
             is_new: false,
+            is_removed: false,
+            has_twin: false,
+            other_files: Vec::new(),
             work: Value::Null,
             is_work_open: false,
             fields: Map::new(),
@@ -112,6 +122,8 @@ impl Details {
                 ("finished", field(TEXTS.finished, TEXTS.add_date, line, cx)),
                 ("series", field(TEXTS.series, TEXTS.add_series, line, cx)),
                 ("volume", field(TEXTS.volume, TEXTS.add_volume, line, cx)),
+                ("lentTo", field(TEXTS.lent_to, TEXTS.lend, line, cx)),
+                ("lentOn", field(TEXTS.lent_on, TEXTS.add_date, line, cx)),
                 ("notes", field(TEXTS.notes, TEXTS.add_notes, lines, cx)),
                 ("review", field(TEXTS.review, TEXTS.review, lines, cx)),
             ],
@@ -129,6 +141,7 @@ impl Details {
         cx: &mut Context<LibraryView>,
     ) {
         self.fields = fields;
+        self.has_twin = book.is_some_and(|book| book.twin > 0);
         for (name, input) in &self.inputs {
             let value = self.fields.get(*name).unwrap_or(&Value::Null);
             let number = |number: i64| match number > 0 {
@@ -140,7 +153,7 @@ impl Details {
                 ("volume", Some(book)) => number(book.volume),
                 ("year", Some(book)) => number(book.year),
                 ("pages", Some(book)) => number(book.pages),
-                ("started" | "finished", _) => {
+                ("started" | "finished" | "lentOn", _) => {
                     value.as_i64().map(date_text).unwrap_or_default()
                 }
                 ("language", _) => TEXTS
@@ -172,6 +185,15 @@ impl Details {
                 Ok(value) => _ = typed.insert((*name).into(), value),
                 Err(text) => problem = Some(text),
             }
+        }
+        // Since when is only known at this moment.
+        match typed.get("lentTo") {
+            Some(Value::Null) => _ = typed.insert("lentOn".into(), Value::Null),
+            Some(_) if !self.fields.contains_key("lentOn") => {
+                let now = Timestamp::now().as_millisecond();
+                typed.entry("lentOn").or_insert(now.into());
+            }
+            _ => {}
         }
         let named = [
             (&self.list, library::list as fn(&str) -> _),
@@ -253,9 +275,12 @@ impl Details {
             .children(self.read_button(facts, theme, cx))
             .child(shelf_buttons(self.text("shelf"), theme, cx))
             .child(star_buttons(self.rating(), theme, cx).pb_4())
+            .children(self.twin(theme, cx))
             .children((!is_edited).then(|| self.links(facts, theme, cx)))
             .children(self.dates(theme))
             .children(self.added(theme))
+            .children(self.other_files(theme, cx))
+            .children(self.lent(theme, cx))
             .children(self.tags(facts, FEW_TAGS, theme, cx))
             .children(self.texts(theme, cx))
             .child(self.lists(theme, cx))
@@ -282,11 +307,14 @@ impl Details {
             .children(self.read_button(facts, theme, cx))
             .child(shelf_buttons(self.text("shelf"), theme, cx))
             .child(star_buttons(self.rating(), theme, cx).pb_4())
+            .children(self.twin(theme, cx))
             .child(
                 div()
                     .w_full()
                     .children(self.dates(theme))
                     .children(self.added(theme))
+                    .children(self.other_files(theme, cx))
+                    .children(self.lent(theme, cx))
                     .child(self.lists(theme, cx)),
             );
         let title_line = div().font_family(SERIF).text_size(px(32.0));
@@ -332,6 +360,67 @@ impl Details {
         let time = self.fields.get("added").and_then(Value::as_i64)?;
         let date = div().px(px(10.0)).child(date_text(time));
         Some(labelled(theme, TEXTS.added, date))
+    }
+
+    fn twin(&self, theme: Theme, cx: &Context<LibraryView>) -> Option<Div> {
+        let compare = text_button(theme, "compare", TEXTS.compare);
+        let compare =
+            compare.on_click(cx.listener(|view, _, window, cx| view.compare(window, cx)));
+        let line = div().pb_2().flex().items_center().justify_center();
+        let line = line.child(div().text_color(theme.muted).child(TEXTS.twice));
+        self.has_twin.then(|| line.child(compare))
+    }
+
+    /// Who has it and since when.
+    fn lent(&self, theme: Theme, cx: &Context<LibraryView>) -> Option<Div> {
+        if self.is_new {
+            return None;
+        }
+        let borrower = self.input("lentTo").clone();
+        if self.text("lentTo").is_empty() {
+            return Some(quiet(borrower));
+        }
+        let back = text_button(theme, "given back", TEXTS.given_back);
+        let back =
+            back.on_click(cx.listener(|view, _, window, cx| view.give_back(window, cx)));
+        let since = self.input("lentOn").clone();
+        Some(
+            div()
+                .child(labelled(theme, TEXTS.lent_to, borrower))
+                .child(labelled(theme, TEXTS.lent_on, since))
+                .child(div().pl(px(LABEL_WIDTH)).flex().child(back)),
+        )
+    }
+
+    /// Those that books had which became this one. One click reads another.
+    fn other_files(&self, theme: Theme, cx: &Context<LibraryView>) -> Option<Div> {
+        if self.is_new || self.other_files.is_empty() {
+            return None;
+        }
+        let files = self.other_files.iter().enumerate();
+        let files = files.map(|(number, (item, kind))| {
+            let name = match kind.is_empty() {
+                true => TEXTS.file.into(),
+                false => kind.to_uppercase(),
+            };
+            let (book, item) = (self.item.clone(), item.clone());
+            theme
+                .button(
+                    ("file", number),
+                    format!("{}: {name}", TEXTS.use_file),
+                    false,
+                )
+                .text_color(theme.accent)
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    let (book, item) = (book.clone(), item.clone());
+                    view.edit(window, cx, move |library| {
+                        library.swap_files(&book, &item)
+                    });
+                }))
+                .child(name)
+        });
+        let files = div().flex().flex_wrap().children(files);
+        Some(labelled(theme, TEXTS.use_file, files))
     }
 
     fn authors(&self, facts: &Facts, theme: Theme, cx: &Context<LibraryView>) -> Div {
@@ -449,7 +538,11 @@ impl Details {
         cx: &Context<LibraryView>,
     ) -> Option<Div> {
         if self.is_new {
-            let add = theme.main_button("add", TEXTS.add_book);
+            let label = match self.is_removed {
+                true => TEXTS.bring_back,
+                false => TEXTS.add_book,
+            };
+            let add = theme.main_button("add", label);
             let add = add.on_click(cx.listener(|view, _, window, cx| {
                 view.change(json!({}), window, cx);
             }));
@@ -689,7 +782,7 @@ pub fn parse(name: &str, text: &str) -> Result<Value, String> {
         ("series", "") => Ok("".into()),
         (_, "") => Ok(Value::Null),
         ("notes" | "review", _) => Ok(text.into()),
-        ("started" | "finished", text) => {
+        ("started" | "finished" | "lentOn", text) => {
             let now = Timestamp::now().as_millisecond();
             let date = parse_date(text).map(Value::from);
             date.ok_or_else(|| like(TEXTS.wrong_date, date_text(now)))
