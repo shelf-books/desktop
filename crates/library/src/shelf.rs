@@ -6,6 +6,7 @@ use crate::{
     catalogue::{Found, author_of},
 };
 use memchr::memmem::Finder;
+use serde::{Deserialize, Serialize};
 use std::{
     cmp::Reverse,
     collections::{BTreeSet, HashMap},
@@ -33,6 +34,9 @@ pub struct Book {
     pub year: i64,
     pub pages: i64,
     pub rating: i64,
+    pub finished: i64,
+    /// The years in which it was read.
+    pub years_read: Vec<i16>,
     /// Only its beginning.
     pub description: String,
     pub has_file: bool,
@@ -50,11 +54,18 @@ pub enum Kind {
     /// The first year of ten.
     Decade,
     Rating,
+    /// Also has a value for books on no shelf.
     Shelf,
+    /// The number of pages from which on, one of `LENGTHS`.
+    Length,
+    /// The year in which it was read.
+    Finished,
 }
 
+pub const LENGTHS: [i64; 4] = [1, 150, 300, 500];
+
 impl Kind {
-    pub const ALL: [Kind; 8] = [
+    pub const ALL: [Kind; 10] = [
         Kind::Author,
         Kind::Series,
         Kind::Category,
@@ -63,6 +74,8 @@ impl Kind {
         Kind::Decade,
         Kind::Rating,
         Kind::Shelf,
+        Kind::Length,
+        Kind::Finished,
     ];
 
     pub fn name(self) -> &'static str {
@@ -75,6 +88,8 @@ impl Kind {
             Kind::Decade => "decade",
             Kind::Rating => "rating",
             Kind::Shelf => "shelf",
+            Kind::Length => "length",
+            Kind::Finished => "finished",
         }
     }
 
@@ -97,6 +112,8 @@ pub struct Value {
     pub value: String,
     pub label: String,
     pub count: usize,
+    /// How many of them were read.
+    pub read: usize,
     /// Its number in the catalogue, if that is known.
     pub id: Option<u32>,
 }
@@ -128,6 +145,12 @@ impl Book {
         self.language.split(['-', '_']).next().unwrap_or_default()
     }
 
+    /// One of `LENGTHS`, or 0 if it is not known.
+    pub fn length(&self) -> i64 {
+        let shorter = LENGTHS.into_iter().rev().find(|it| *it <= self.pages);
+        shorter.unwrap_or(0)
+    }
+
     /// Tags and categories are both all tags.
     fn values(&self, kind: Kind) -> Box<dyn Iterator<Item = String> + '_> {
         let one =
@@ -141,7 +164,9 @@ impl Book {
             }
             Kind::Series => one(&self.series),
             Kind::Language => one(self.spoken()),
-            Kind::Shelf => one(&self.shelf),
+            Kind::Shelf => Box::new([self.shelf.clone()].into_iter()),
+            Kind::Length => number(self.length()),
+            Kind::Finished => Box::new(self.years_read.iter().map(i16::to_string)),
             Kind::Decade => number(self.year / 10 * 10),
             Kind::Rating => number(self.rating),
         }
@@ -159,7 +184,7 @@ pub fn matches(book: &Book, filter: &BTreeSet<String>) -> bool {
     })
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub enum Order {
     /// The newest first.
     #[default]
@@ -173,7 +198,46 @@ pub enum Order {
     Year,
     Rating,
     Pages,
+    /// Those read last first.
+    Finished,
     Language,
+}
+
+impl Order {
+    /// Whether the largest value is the first one.
+    pub fn is_falling(self) -> bool {
+        use Order::{Added, Finished, Pages, Rating, Year};
+        [Added, Year, Rating, Pages, Finished].contains(&self)
+    }
+
+    /// Whether a book has nothing to sort it by. Those are always the last ones.
+    fn is_missing(self, book: &Book) -> bool {
+        match self {
+            Order::Added => book.added == 0,
+            Order::Title => false,
+            Order::Author => book.author.is_empty(),
+            Order::Shelf => book.shelf.is_empty(),
+            Order::Series => book.series.is_empty(),
+            Order::Year => book.year == 0,
+            Order::Rating => book.rating == 0,
+            Order::Pages => book.pages == 0,
+            Order::Finished => book.finished == 0,
+            Order::Language => book.language.is_empty(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub struct Sort {
+    pub order: Order,
+    pub is_reversed: bool,
+}
+
+impl From<Order> for Sort {
+    fn from(order: Order) -> Sort {
+        let is_reversed = false;
+        Sort { order, is_reversed }
+    }
 }
 
 /// What lists and the search need of all books.
@@ -192,11 +256,11 @@ pub struct Shelf {
 impl Shelf {
     pub(crate) fn new(
         mut books: Vec<Book>,
-        order: Order,
+        sort: Sort,
         tags: HashMap<String, Tag>,
     ) -> Shelf {
         books.sort_by_key(|book| Reverse(book.added));
-        match order {
+        match sort.order {
             Order::Added => {}
             Order::Title => books.sort_by_cached_key(|book| plain(&book.title)),
             Order::Author => books.sort_by_cached_key(|book| {
@@ -206,20 +270,23 @@ impl Shelf {
             }),
             Order::Shelf => books.sort_by_key(|book| {
                 let shelves = ["Reading", "Want", "Read", "Abandoned"];
-                shelves.iter().position(|it| *it == book.shelf).unwrap_or(4)
+                shelves.iter().position(|it| *it == book.shelf)
             }),
-            // Books without a series come last.
-            Order::Series => books.sort_by_cached_key(|book| {
-                (book.series.is_empty(), plain(&book.series), book.volume)
-            }),
+            Order::Series => {
+                books.sort_by_cached_key(|book| (plain(&book.series), book.volume));
+            }
             Order::Year => books.sort_by_key(|book| Reverse(book.year)),
             Order::Rating => books.sort_by_key(|book| Reverse(book.rating)),
             Order::Pages => books.sort_by_key(|book| Reverse(book.pages)),
-            Order::Language => books.sort_by(|one, other| {
-                let key = |book: &Book| (book.language.is_empty(), book.language.clone());
-                key(one).cmp(&key(other))
-            }),
+            Order::Finished => books.sort_by_key(|book| Reverse(book.finished)),
+            Order::Language => {
+                books.sort_by(|one, other| one.language.cmp(&other.language))
+            }
         }
+        if sort.is_reversed {
+            books.reverse();
+        }
+        books.sort_by_key(|book| sort.order.is_missing(book));
 
         Shelf::with(books, tags)
     }
@@ -266,10 +333,13 @@ impl Shelf {
 
     /// All authors, series and so on of these books, those with the most books first.
     pub fn values(&self, kind: Kind, among: &[usize]) -> Vec<Value> {
-        let mut counts = HashMap::<String, usize>::new();
+        // How many books there are and how many of them were read.
+        let mut counts = HashMap::<String, (usize, usize)>::new();
         for book in among.iter().filter_map(|&index| self.books.get(index)) {
             for value in book.values(kind) {
-                *counts.entry(value).or_default() += 1;
+                let (count, read) = counts.entry(value).or_default();
+                *count += 1;
+                *read += usize::from(book.shelf == "Read");
             }
         }
         if matches!(kind, Kind::Category | Kind::Tag) {
@@ -279,11 +349,12 @@ impl Shelf {
         }
         let mut values: Vec<_> = counts
             .into_iter()
-            .map(|(value, count)| Value {
+            .map(|(value, (count, read))| Value {
                 kind,
                 label: self.label(kind, &value),
                 value,
                 count,
+                read,
                 id: None,
             })
             .collect();
@@ -363,7 +434,7 @@ impl Shelf {
 }
 
 /// Lower case without accents.
-pub(crate) fn plain(text: &str) -> String {
+pub fn plain(text: &str) -> String {
     let text = text.to_lowercase();
     if text.is_ascii() {
         return text;

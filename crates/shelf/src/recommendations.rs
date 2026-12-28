@@ -6,7 +6,7 @@
 use crate::{
     covers::Covers,
     library_view::{LibraryView, Message},
-    places::Found,
+    places::Shown,
     texts::TEXTS,
 };
 use gpui::{Context, SharedString, Window};
@@ -17,7 +17,7 @@ use serde_json::json;
 pub const FOR_YOU: &str = "for you";
 const SHOWN: usize = 60;
 
-pub fn recommended(covers: &Covers, own: &[Own], shelf: &Shelf, query: &str) -> Found {
+pub fn recommended(covers: &Covers, own: &[Own], shelf: &Shelf, query: &str) -> Shown {
     let catalogue = &covers.catalogue;
     let suggestions = match catalogue.recommend(own, TEXTS.language, SHOWN) {
         Ok(suggestions) => suggestions,
@@ -30,11 +30,11 @@ pub fn recommended(covers: &Covers, own: &[Own], shelf: &Shelf, query: &str) -> 
     let reasons = reasons.collect();
     let books = suggestions.into_iter().map(|it| it.book).collect();
     let shelf = Shelf::of_catalogue(books, shelf);
-    Found {
+    Shown {
         shown: shelf.search(query),
         shelf: shelf.into(),
         reasons,
-        ..Found::default()
+        ..Shown::default()
     }
 }
 

@@ -308,7 +308,7 @@ impl Catalogue {
                 let decades = (190..=202).rev().map(|it| (it * 10).to_string());
                 decades.map(|it| json!({ "name": it })).collect()
             }
-            Kind::Rating | Kind::Shelf => Vec::new(),
+            Kind::Rating | Kind::Shelf | Kind::Length | Kind::Finished => Vec::new(),
         };
         let is_named = matches!(kind, Kind::Author | Kind::Series);
         let query = plain(query.trim());
@@ -328,6 +328,7 @@ impl Catalogue {
                 value: value.map_or(label.clone(), text),
                 label,
                 count: count.and_then(Value::as_u64).unwrap_or(0) as usize,
+                read: 0,
                 id: it["id"].as_u64().and_then(|id| id.try_into().ok()),
             })
         });

@@ -1,8 +1,9 @@
 // Copyright the Shelf contributors
 // SPDX-License-Identifier: MIT
 
+use crate::books::Column;
 use gpui::SharedString;
-use library::Kind;
+use library::{Kind, Order};
 use std::sync::LazyLock;
 
 pub struct Texts {
@@ -203,6 +204,16 @@ pub struct Texts {
     pub wrong_language: &'static str,
     pub wrong_number: &'static str,
     pub no_title: &'static str,
+    pub save_as_list: &'static str,
+    pub no_shelf: &'static str,
+    pub missing: &'static str,
+    pub unread: &'static str,
+    pub of_pages: &'static str,
+    pub turned: &'static str,
+    pub grouped: &'static str,
+    pub add_volumes: &'static str,
+    pub volumes_added: &'static str,
+    pub months: [&'static str; 12],
 }
 
 const ENGLISH: Texts = Texts {
@@ -412,6 +423,29 @@ const ENGLISH: Texts = Texts {
     wrong_language: "Write a language like this",
     wrong_number: "Write a number",
     no_title: "A book needs a title",
+    save_as_list: "Save as a list",
+    no_shelf: "On no shelf",
+    missing: "Without",
+    unread: "Not read yet",
+    of_pages: "pages",
+    turned: "Reverse order",
+    grouped: "Group under headings",
+    add_volumes: "Put the missing ones on Want to read",
+    volumes_added: "books added",
+    months: [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ],
 };
 
 const GERMAN: Texts = Texts {
@@ -627,6 +661,29 @@ const GERMAN: Texts = Texts {
     wrong_language: "Schreibe eine Sprache so",
     wrong_number: "Schreibe eine Zahl",
     no_title: "Ein Buch braucht einen Titel",
+    save_as_list: "Als Liste speichern",
+    no_shelf: "In keinem Regal",
+    missing: "Ohne",
+    unread: "Noch nicht gelesen",
+    of_pages: "Seiten",
+    turned: "Umgekehrt",
+    grouped: "Mit Überschriften",
+    add_volumes: "Fehlende auf Will ich lesen setzen",
+    volumes_added: "Bücher hinzugefügt",
+    months: [
+        "Januar",
+        "Februar",
+        "März",
+        "April",
+        "Mai",
+        "Juni",
+        "Juli",
+        "August",
+        "September",
+        "Oktober",
+        "November",
+        "Dezember",
+    ],
 };
 
 /// By their codes, in English and German.
@@ -714,6 +771,8 @@ impl Texts {
             Kind::Decade => self.year,
             Kind::Rating => self.rating,
             Kind::Shelf => self.shelf,
+            Kind::Length => self.pages,
+            Kind::Finished => self.finished,
         }
     }
 
@@ -745,6 +804,19 @@ impl Texts {
         let names = LANGUAGES.iter().find(is_same).map(|(_, names)| names);
         let name = names.map_or(code, |names| names[usize::from(self.language == "de")]);
         name.to_owned().into()
+    }
+
+    /// The heading of books that have nothing to sort them by.
+    pub fn without(&self, order: Order) -> String {
+        if order == Order::Finished {
+            return self.unread.into();
+        }
+        let column = Column::ALL.into_iter().find(|it| it.order() == Some(order));
+        let name = column.map_or("", Column::name);
+        match self.language {
+            "de" => format!("{} {name}", self.missing),
+            _ => format!("{} {}", self.missing, name.to_lowercase()),
+        }
     }
 
     /// The code of a language by its name, or the code itself.

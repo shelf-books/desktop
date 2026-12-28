@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 use library::{
-    About, Change, Cover, FileState, Found, Kind, Library, Order, Store, Tag, find_books,
-    list, matches, new_item,
+    About, Change, Cover, FileState, Found, Kind, Library, Order, Sort, Store, Tag, View,
+    find_books, list, matches, new_item,
 };
 use rusqlite::Connection;
 use serde_json::{Map, Value, json};
@@ -922,4 +922,69 @@ fn what_the_user_wrote_counts_more_than_the_catalogue() {
         &filter(&["rating:4", "rating:5", "language:en"])
     ));
     assert!(!matches(book, &filter(&["rating:5", "language:de"])));
+}
+
+#[test]
+fn turns_the_order_around_and_keeps_missing_values_last() {
+    let (_folder, mut library) = new_library();
+    let books = [
+        ("Short", 90),
+        ("Long", 700),
+        ("Unknown", 0),
+        ("Middle", 250),
+    ];
+    for (number, (title, pages)) in books.into_iter().enumerate() {
+        let item = format!("book:{number}");
+        set(
+            &mut library,
+            &item,
+            json!({ "title": title, "pages": pages }),
+        );
+    }
+    let sorted = |is_reversed| {
+        let order = Order::Pages;
+        let shelf = library.shelf(Sort { order, is_reversed }).unwrap();
+        let books = shelf.books.iter().map(|book| book.title.clone());
+        books.collect::<Vec<_>>()
+    };
+    assert_eq!(sorted(false), ["Long", "Middle", "Short", "Unknown"]);
+    assert_eq!(sorted(true), ["Short", "Middle", "Long", "Unknown"]);
+
+    let shelf = library.shelf(Order::Title).unwrap();
+    let long = shelf.books.iter().find(|it| it.is_on("length:500"));
+    assert_eq!(long.unwrap().title, "Long");
+}
+
+#[test]
+fn keeps_views_and_takes_changes_back() {
+    let (_folder, mut library) = new_library();
+    let view = |name: &str| View {
+        name: name.into(),
+        place: "shelf:Read".into(),
+        query: "whale".into(),
+        filter: ["rating:5".to_owned()].into(),
+    };
+    let names = |library: &Library| {
+        let views = library.views().unwrap().into_iter();
+        views.map(|view| view.name).collect::<Vec<_>>()
+    };
+    library.change_view(None, Some(&view("Whales"))).unwrap();
+    assert_eq!(library.views().unwrap(), [view("Whales")]);
+
+    // Another device can write anything.
+    set(&mut library, "view:odd", json!({ "name": 3 }));
+    set(&mut library, "view:empty", json!({ "query": "x" }));
+    assert_eq!(names(&library), ["Whales"]);
+
+    let old = view("Whales");
+    library
+        .change_view(Some(&old), Some(&view("WHALES")))
+        .unwrap();
+    assert_eq!(names(&library), ["WHALES"]);
+    library.change_view(Some(&old), Some(&view("Sea"))).unwrap();
+    assert_eq!(names(&library), ["Sea"]);
+    library.change_view(Some(&view("Sea")), None).unwrap();
+    assert!(names(&library).is_empty());
+    library.undo().unwrap();
+    assert_eq!(names(&library), ["Sea"]);
 }

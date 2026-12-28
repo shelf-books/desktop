@@ -12,8 +12,8 @@ use crate::{
     theme::{GAP, Theme, icon, shadow},
 };
 use gpui::{
-    AnyElement, Context, Div, Entity, FocusHandle, Pixels, Point, Role, SharedString,
-    Stateful, Task, Window, anchored, deferred, div, point, prelude::*, px,
+    AnyElement, ClickEvent, Context, Div, Entity, FocusHandle, Pixels, Point, Role,
+    SharedString, Stateful, Task, Window, anchored, deferred, div, point, prelude::*, px,
 };
 use library::{Entry, Kind};
 use std::collections::BTreeSet;
@@ -172,7 +172,9 @@ impl LibraryView {
             view.update(cx, |view, cx| {
                 match values {
                     Ok(mut values) => {
-                        if [Kind::Decade, Kind::Rating].contains(&kind) {
+                        let is_number =
+                            [Kind::Decade, Kind::Rating, Kind::Length, Kind::Finished];
+                        if is_number.contains(&kind) {
                             values.sort_by(|one, other| other.value.cmp(&one.value));
                         }
                         view.remember_names(&values);
@@ -222,7 +224,7 @@ impl LibraryView {
     }
 
     fn filter_changed(&mut self, cx: &mut Context<Self>) {
-        self.scroll.scroll_to_item(0, gpui::ScrollStrategy::Top);
+        self.scroll_to_top();
         self.show_books(cx);
         cx.notify();
     }
@@ -254,6 +256,25 @@ impl LibraryView {
                 .text_color(theme.muted)
                 .on_click(cx.listener(|view, _, _, cx| view.clear_filter(cx)))
                 .child(TEXTS.clear_filter)
+        });
+        let query = self.search.read(cx).text().trim();
+        let is_saved = self
+            .open_view()
+            .is_some_and(|it| it.query == query && it.filter == self.visit.filter);
+        let is_part = has_filter || !query.is_empty();
+        let can_save = is_part && !is_saved && !self.visit.is_catalogue();
+        let save = can_save.then(|| {
+            theme
+                .button("save as list", TEXTS.save_as_list, false)
+                .h(px(28.0))
+                .text_color(theme.accent)
+                .on_click(cx.listener(|view, event: &ClickEvent, window, cx| {
+                    let name = view.open_view().map(|it| it.name.clone());
+                    view.menu.list = SharedString::default();
+                    view.ask_for_name(&name.unwrap_or_default(), window, cx);
+                    view.menu.at = Some(event.position());
+                }))
+                .child(TEXTS.save_as_list)
         });
         let is_series = matches!(self.visit.page(), Some((Kind::Series, _)));
         let is_index = self.visit.index().is_some();
@@ -293,7 +314,8 @@ impl LibraryView {
             .gap_1()
             .children(filter)
             .children(chips)
-            .children(clear);
+            .children(clear)
+            .children(save);
         let layouts = (!is_index).then(|| self.layout_buttons(theme, cx));
         div()
             .px(px(GAP))
@@ -345,7 +367,7 @@ impl LibraryView {
             .id("choices")
             .role(Role::Menu)
             .track_focus(&self.menu.focus)
-            .max_h(px(380.0))
+            .max_h(px(480.0))
             .overflow_y_scroll()
             .flex()
             .flex_col()
@@ -423,15 +445,35 @@ impl LibraryView {
             Menu::Sort => {
                 let orders = Column::ALL.map(|column| Some((column.order()?, column)));
                 let choices = orders.into_iter().flatten().map(|(order, column)| {
-                    let is_chosen = self.order == order;
+                    let is_chosen = self.sort.order == order;
                     choice(column.name(), column.name().into(), None, is_chosen, theme)
                         .on_click(cx.listener(move |view, _, window, cx| {
                             view.close_choice(window, cx);
-                            view.sort_by(order, window, cx);
+                            if view.sort.order != order {
+                                view.sort_by(order, window, cx);
+                            }
                         }))
                         .into_any_element()
                 });
-                choices.collect()
+                let is_reversed = self.sort.is_reversed;
+                let turned =
+                    choice("turned", TEXTS.turned.into(), None, is_reversed, theme);
+                let turned = turned.on_click(cx.listener(|view, _, window, cx| {
+                    view.close_choice(window, cx);
+                    view.sort_by(view.sort.order, window, cx);
+                }));
+                let name = TEXTS.grouped.into();
+                let grouped = choice("grouped", name, None, self.is_grouped, theme);
+                let grouped = grouped.on_click(cx.listener(|view, _, window, cx| {
+                    view.close_choice(window, cx);
+                    view.is_grouped ^= true;
+                    view.filter_changed(cx);
+                }));
+                let line = div().my_1().h(px(1.0)).flex_none().bg(theme.hairline());
+                choices
+                    .chain([line.into_any_element()])
+                    .chain([turned, grouped].map(IntoElement::into_any_element))
+                    .collect()
             }
             Menu::Columns => {
                 let columns = Column::ALL.into_iter().filter(|it| *it != Column::Title);

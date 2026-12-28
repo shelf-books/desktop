@@ -8,19 +8,24 @@ use crate::{
     books::Layout,
     catalogue::CATALOGUE,
     covers::Covers,
-    library_view::LibraryView,
+    library_view::{LibraryView, Message},
     recommendations::FOR_YOU,
+    settings::text_button,
     texts::TEXTS,
     theme::{GAP, SERIF, Theme, icon},
 };
 use gpui::{
     AnyElement, Context, Div, KeyDownEvent, Role, ScrollStrategy, SharedString, Stateful,
-    Window, actions, div, prelude::*, px, uniform_list,
+    Window, actions, div, prelude::*, px, relative, uniform_list,
 };
-use library::{Entry, Kind, Shelf, Wanted, matches};
-use serde_json::Value;
+use jiff::Timestamp;
+use library::{
+    Change, Entry, Found, Kind, LENGTHS, Shelf, View, Wanted, author_of, matches,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     ops::Range,
     sync::Arc,
 };
@@ -45,7 +50,8 @@ const ENTRY_GAP: f32 = 16.0;
 const SHORT_BIOGRAPHY: usize = 3;
 
 /// What the middle shows.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
 pub struct Visit {
     /// See `Book::is_on`. The name of a kind alone is the list of all its values.
     pub place: SharedString,
@@ -55,12 +61,14 @@ pub struct Visit {
     pub id: Option<u32>,
     /// See `library::matches`.
     pub filter: BTreeSet<String>,
-    query: SharedString,
+    pub query: SharedString,
+    /// The item of the saved list that was opened, see `library::View`.
+    pub view: Option<SharedString>,
 }
 
 /// What was found for a visit.
 #[derive(Default)]
-pub struct Found {
+pub struct Shown {
     pub shelf: Arc<Shelf>,
     pub shown: Vec<usize>,
     pub values: Vec<Entry>,
@@ -106,7 +114,7 @@ impl Visit {
     }
 
     /// Looks for it in the library.
-    pub fn find(&self, shelf: Arc<Shelf>, query: &str) -> Found {
+    pub fn find(&self, shelf: Arc<Shelf>, query: &str) -> Shown {
         let mut shown = shelf.search(match self.index() {
             Some(_) => "",
             None => query,
@@ -124,10 +132,10 @@ impl Visit {
             let is_all = query.trim().is_empty();
             let values = values.into_iter().filter(|it| is_all || is_found(it));
             let values = values.collect();
-            return Found {
+            return Shown {
                 shelf,
                 values,
-                ..Found::default()
+                ..Shown::default()
             };
         }
 
@@ -138,10 +146,10 @@ impl Visit {
         if matches!(self.page(), Some((Kind::Series, _))) {
             shown.sort_by_key(|&book| shelf.books[book].volume);
         }
-        Found {
+        Shown {
             shelf,
             shown,
-            ..Found::default()
+            ..Shown::default()
         }
     }
 
@@ -152,13 +160,13 @@ impl Visit {
         own: &Shelf,
         query: &str,
         sort: &'static str,
-    ) -> Found {
+    ) -> Shown {
         let catalogue = &covers.catalogue;
         if let Some(kind) = self.index() {
             return match catalogue.values(kind, query, TEXTS.language) {
-                Ok(values) => Found {
+                Ok(values) => Shown {
                     values,
-                    ..Found::default()
+                    ..Shown::default()
                 },
                 Err(error) => error.into(),
             };
@@ -171,10 +179,10 @@ impl Visit {
                     Some((Kind::Author | Kind::Series, _)) => shelf.search(query),
                     _ => (0..shelf.books.len()).collect(),
                 };
-                Found {
+                Shown {
                     shelf: shelf.into(),
                     shown,
-                    ..Found::default()
+                    ..Shown::default()
                 }
             }
             Err(error) => error.into(),
@@ -182,11 +190,11 @@ impl Visit {
     }
 }
 
-impl From<anyhow::Error> for Found {
-    fn from(error: anyhow::Error) -> Found {
-        Found {
+impl From<anyhow::Error> for Shown {
+    fn from(error: anyhow::Error) -> Shown {
+        Shown {
             error: Some(error),
-            ..Found::default()
+            ..Shown::default()
         }
     }
 }
@@ -195,12 +203,23 @@ impl From<anyhow::Error> for Found {
 pub fn label(kind: Kind, label: &str) -> SharedString {
     match kind {
         Kind::Language => TEXTS.language_name(label),
+        Kind::Shelf if label.is_empty() => TEXTS.no_shelf.into(),
         Kind::Shelf => {
             let shelves = TEXTS.shelves();
             let shelf = shelves.iter().find(|(shelf, ..)| *shelf == label);
             shelf.map_or(label, |(_, name, _)| name).to_owned().into()
         }
         Kind::Decade => format!("{label}–{}", label.parse().unwrap_or(0) + 9).into(),
+        Kind::Length => {
+            let start = label.parse().unwrap_or(0);
+            let next = LENGTHS.into_iter().find(|it| *it > start);
+            let range = match next {
+                Some(next) if start == LENGTHS[0] => format!("< {next}"),
+                Some(next) => format!("{start}–{}", next - 1),
+                None => format!("≥ {start}"),
+            };
+            format!("{range} {}", TEXTS.of_pages).into()
+        }
         Kind::Rating => "★"
             .repeat(label.parse::<usize>().unwrap_or(0).min(5))
             .into(),
@@ -228,7 +247,7 @@ impl LibraryView {
         self.menu.close();
         self.suggestions.close();
         self.is_biography_open = false;
-        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.scroll_to_top();
         self.place = None;
         if self.several.is_some() {
             self.forget_selected();
@@ -240,10 +259,21 @@ impl LibraryView {
     }
 
     pub fn open_place(&mut self, place: SharedString, cx: &mut Context<Self>) {
+        let view = self.views.iter().find(|view| view.item() == place.as_ref());
+        if let Some(view) = view.cloned() {
+            let visit = Visit {
+                filter: view.filter,
+                query: view.query.into(),
+                view: Some(place),
+                ..Visit::to(view.place)
+            };
+            return self.go(visit, cx);
+        }
         // What was typed is also looked for on another shelf, but it is no author.
         let is_index = Visit::to(place.clone()).index().is_some();
         let text = self.search.read(cx).text().to_owned();
-        let query = if is_index { String::new() } else { text };
+        let is_kept = !is_index && self.visit.view.is_none();
+        let query = if is_kept { text } else { String::new() };
         let visit = Visit {
             query: query.into(),
             ..Visit::to(place)
@@ -289,13 +319,13 @@ impl LibraryView {
         self.visit.is_whole = is_whole;
         self.visit.filter.clear();
         self.menu.close();
-        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.scroll_to_top();
         self.show_books(cx);
         cx.notify();
     }
 
     /// Asks the catalogue about the author or the series of this page.
-    fn load_page(&mut self, cx: &mut Context<Self>) {
+    pub fn load_page(&mut self, cx: &mut Context<Self>) {
         self.page = Value::Null;
         let (Some(covers), Some((kind, name))) = (self.covers.clone(), self.visit.page())
         else {
@@ -345,7 +375,16 @@ impl LibraryView {
         }
     }
 
+    /// The saved list that is shown.
+    pub fn open_view(&self) -> Option<&View> {
+        let item = self.visit.view.as_ref()?;
+        self.views.iter().find(|view| view.item() == item.as_ref())
+    }
+
     pub fn place_name(&self) -> SharedString {
+        if let Some(view) = self.open_view() {
+            return SharedString::from(&view.name);
+        }
         if let Some((kind, value)) = self.visit.page() {
             return self.name_of(kind, value);
         }
@@ -383,8 +422,49 @@ impl LibraryView {
         Some(
             head.children(facts)
                 .children(self.biography(theme, cx))
-                .child(whole),
+                .child(whole.children(self.missing_button(theme, cx))),
         )
+    }
+
+    /// The volumes of this series that are not in the library.
+    fn missing(&self) -> Vec<Found> {
+        if !matches!(self.visit.page(), Some((Kind::Series, _))) {
+            return Vec::new();
+        }
+        let volumes = Vec::<Found>::deserialize(&self.page["works"]);
+        let mut volumes = volumes.unwrap_or_default();
+        let own = self.newest.books.iter().map(|book| book.item.as_str());
+        let own: HashSet<_> = own.collect();
+        volumes.retain(|it| !own.contains(format!("work:{}", it.id).as_str()));
+        volumes
+    }
+
+    fn missing_button(&self, theme: Theme, cx: &Context<Self>) -> Option<Stateful<Div>> {
+        let count = self.missing().len();
+        let add = |view: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            let volumes = view.missing().into_iter().map(|volume| {
+                let set = json!({
+                    "title": volume.title, "author": author_of(&volume),
+                    "language": volume.language, "shelf": "Want", "removed": null,
+                    "added": Timestamp::now().as_millisecond(),
+                });
+                Change {
+                    item: format!("work:{}", volume.id),
+                    set: set.as_object().cloned().unwrap_or_default(),
+                    time: None,
+                }
+            });
+            let volumes: Vec<_> = volumes.collect();
+            let text = format!("{} {}", volumes.len(), TEXTS.volumes_added);
+            view.edit(window, cx, |library| library.change(volumes));
+            view.show_for_a_moment(Message::Undoable(text.into()), cx);
+        };
+        let button = text_button(theme, "missing volumes", TEXTS.add_volumes);
+        let button = button.h(px(28.0));
+        let button = button.on_click(cx.listener(move |view, _, window, cx| {
+            add(view, window, cx);
+        }));
+        (count > 0).then_some(button)
     }
 
     fn page_facts(&self) -> Option<SharedString> {
@@ -393,8 +473,13 @@ impl LibraryView {
         let own = self.newest.books.iter().filter(|book| book.is_on(place));
         if kind == Kind::Series {
             let volumes = self.page["works"].as_array()?.len();
-            let own = own.count();
-            return Some(format!("{own} / {volumes} {}", TEXTS.volumes).into());
+            let own: Vec<_> = own.collect();
+            let read = own.iter().filter(|book| book.shelf == "Read").count();
+            let read_text = format!("{read} {}", TEXTS.read.to_lowercase());
+            let own = own.len();
+            return Some(
+                format!("{own} / {volumes} {} · {read_text}", TEXTS.volumes).into(),
+            );
         }
         let year = |name: &str| self.page[name].as_i64().map(|year| year.to_string());
         let years = match (year("born"), year("died")) {
@@ -511,6 +596,8 @@ impl LibraryView {
         let name = label(entry.kind, &entry.label);
         let count = (entry.count > 0).then(|| TEXTS.number(entry.count));
         let is_chosen = self.place == Some(place);
+        let has_progress = entry.kind == Kind::Series && !self.visit.is_whole;
+        let progress = has_progress.then(|| progress(entry, theme));
         div()
             .id(place)
             .role(Role::ListBoxOption)
@@ -532,6 +619,7 @@ impl LibraryView {
             .cursor_pointer()
             .on_click(cx.listener(move |view, _, _, cx| view.open_entry(place, cx)))
             .child(div().flex_1().font_family(SERIF).truncate().child(name))
+            .children(progress)
             .child(div().text_xs().text_color(theme.muted).children(count))
     }
 
@@ -632,6 +720,33 @@ impl LibraryView {
     }
 }
 
+/// How many of the books of a series were read.
+fn progress(entry: &Entry, theme: Theme) -> Stateful<Div> {
+    let label = format!(
+        "{} / {} {}",
+        entry.read,
+        entry.count,
+        TEXTS.read.to_lowercase()
+    );
+    let share = entry.read as f32 / entry.count.max(1) as f32;
+    let bar = div()
+        .h_full()
+        .rounded_full()
+        .bg(theme.accent)
+        .w(relative(share));
+    div()
+        .id("progress")
+        .role(Role::ProgressIndicator)
+        .aria_label(label)
+        .w(px(40.0))
+        .h(px(4.0))
+        .flex_none()
+        .rounded_full()
+        .overflow_hidden()
+        .bg(theme.field)
+        .child(bar)
+}
+
 /// The picture of a kind in the sidebar and in suggestions.
 pub fn picture(kind: Kind) -> &'static [u8] {
     match kind {
@@ -641,6 +756,8 @@ pub fn picture(kind: Kind) -> &'static [u8] {
         Kind::Language => icon!("languages"),
         Kind::Rating => icon!("star"),
         Kind::Shelf => icon!("bookmark"),
+        Kind::Length => icon!("book-open"),
+        Kind::Finished => icon!("circle-check"),
         Kind::Tag | Kind::Decade => icon!("tag"),
     }
 }
