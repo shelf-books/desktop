@@ -254,3 +254,30 @@ fn several_connections_of_a_device_write_at_once() {
         assert!(changes.windows(2).all(is_later));
     }
 }
+
+#[test]
+fn restores_as_a_new_device() {
+    let folder = tempfile::tempdir().unwrap();
+    let [path, copy] = ["library", "copy"].map(|name| folder.path().join(name));
+    let own = Store::open(&path, "a").unwrap();
+    set(&own, "work:1", json!({ "rating": 1 }), None);
+    own.back_up(&copy).unwrap();
+    set(&own, "work:1", json!({ "rating": 2 }), None);
+    let other = store("b");
+    pull(&other, &own, 9);
+
+    Store::check(&copy).unwrap();
+    Store::open(&path, "a").unwrap().restore(&copy).unwrap();
+    // It was open meanwhile, so it must not hide what is missing now.
+    let late = other.missing(&Have::new(), 9).unwrap();
+    assert!(own.merge(&late).is_err());
+
+    let own = Store::open(&path, "a").unwrap();
+    assert_ne!(own.device().unwrap(), "a");
+    assert_eq!(own.item("work:1").unwrap()["rating"], 1);
+    set(&own, "work:1", json!({ "notes": "n" }), None);
+    pull(&other, &own, 9);
+    pull(&own, &other, 9);
+    assert_eq!(own.item("work:1").unwrap()["rating"], 2);
+    assert_eq!(everything(&own), everything(&other));
+}

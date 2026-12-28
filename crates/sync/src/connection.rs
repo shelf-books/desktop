@@ -198,10 +198,32 @@ impl Inner {
         device: String,
         library: String,
     ) -> Result<()> {
-        let have = self.store(&library)?.have()?;
+        let mut changed = self.changed.subscribe();
+        let name = self.store(&library)?.device()?;
+        let is_restored = async {
+            while self.store(&library)?.device()? == name {
+                changed.changed().await?;
+            }
+            Ok(())
+        };
+        select! {
+            result = self.take_changes(connection, device, &library) => result,
+            // Then it lacks what was sent before, so it has to ask again.
+            result = is_restored => result,
+        }
+    }
+
+    async fn take_changes(
+        &self,
+        connection: Connection,
+        device: String,
+        library: &str,
+    ) -> Result<()> {
+        let store = self.store(library)?;
+        let have = store.have()?;
         let (mut send, mut receive) = connection.open_bi().await?;
         let request = Request::Changes {
-            library: library.clone(),
+            library: library.into(),
             have,
         };
         send_message(&mut send, &request).await?;
@@ -210,15 +232,18 @@ impl Inner {
             let message = receive_message(&mut receive, MESSAGE_LIMIT).await?;
             let Changes { mut changes } = message;
             ensure!(
-                self.devices.sources(&device)?.contains(&library),
+                self.devices
+                    .sources(&device)?
+                    .iter()
+                    .any(|it| it == library),
                 Error::Refused
             );
 
-            let readers = self.devices.readers(&library)?;
+            let readers = self.devices.readers(library)?;
             changes.retain(|change| !readers.contains(&change.device));
-            self.store(&library)?.merge(&changes)?;
+            store.merge(&changes)?;
 
-            let key = (device.clone(), library.clone());
+            let key = (device.clone(), library.to_owned());
             advance(lock(&self.known).entry(key).or_default(), &changes);
             self.changed.send_replace(());
         }

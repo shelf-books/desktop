@@ -64,6 +64,8 @@ The Windows installer has no certificate of its own yet, so Windows warns about 
 - The folder that a computer shares with Shelf for Android is not encrypted. Whoever can read
   it sees books, notes and reading days. Names of people you lend to are only in it if the
   phone wrote them.
+- Backups are not encrypted, and they still have what was removed from the library since. They
+  have the names of people you lend to, but not the keys of the device.
 - The library that draws PDFs unpacks compressed data without a limit, so a crafted PDF can
   fill the memory. Books of all other kinds have limits.
 - Nobody on the team has a Mac, so Shelf is not tested on macOS.

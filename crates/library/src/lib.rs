@@ -5,6 +5,7 @@
 //! than the one of the window.
 
 mod about;
+mod backup;
 mod catalogue;
 mod check;
 mod files;
@@ -16,8 +17,10 @@ mod recommend;
 mod shelf;
 mod statistics;
 mod views;
+mod watch;
 
 pub use about::{About, Tag, tag};
+pub use backup::Backup;
 pub use catalogue::{Catalogue, Found, Wanted, author_of};
 pub use check::FileState;
 pub use files::{Cover, Find, find_books, replace_file};
@@ -29,6 +32,7 @@ pub use shelf::{
 pub use statistics::{Day, Goal, Goals, PAGES_A_DAY, Part, Statistics};
 pub use sync::{Change, Store, device_id};
 pub use views::View;
+pub use watch::{Looked, SETTLED, Watch};
 
 use anyhow::Result;
 use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
@@ -314,7 +318,11 @@ impl Library {
     pub fn read_to(&self, book: &str, position: Value, pages_turned: u32) -> Result<()> {
         let mut changes = vec![change(book, json!({ "position": position }), None)];
         if pages_turned > 0 {
-            let day = format!("day:{}:{}", ZonedDateTime::now().date(), self.device);
+            let day = format!(
+                "day:{}:{}",
+                ZonedDateTime::now().date(),
+                self.store.device()?
+            );
             let read = self.store.item(&day)?;
             let read = read.get("pages").and_then(Value::as_i64).unwrap_or(0);
             let pages = read.saturating_add(pages_turned.into());

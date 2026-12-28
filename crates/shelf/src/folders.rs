@@ -1,8 +1,8 @@
 // Copyright the Shelf contributors
 // SPDX-License-Identifier: MIT
 
-use crate::settings::Settings;
-use anyhow::{Context, Result};
+use crate::{settings::Settings, texts::TEXTS};
+use anyhow::{Context, Result, ensure};
 use library::{Catalogue, Library, device_id, new_item, replace_file};
 use std::{
     fs::{self, DirEntry, File},
@@ -54,6 +54,21 @@ impl Folders {
         let chosen = Settings::read(&self.settings()).books;
         let chosen = chosen.filter(|folder| folder.is_dir());
         chosen.unwrap_or_else(|| self.books.clone())
+    }
+
+    /// Unless the user chose another folder.
+    pub fn usual_backups(&self) -> PathBuf {
+        self.data.join("backups")
+    }
+
+    pub fn backups(&self) -> Result<PathBuf> {
+        if let Some(chosen) = Settings::read(&self.settings()).backup_folder {
+            ensure!(chosen.is_dir(), TEXTS.shared_missing);
+            return Ok(chosen);
+        }
+        let usual = self.usual_backups();
+        fs::create_dir_all(&usual)?;
+        Ok(usual)
     }
 
     /// See `Catalogue::open`.

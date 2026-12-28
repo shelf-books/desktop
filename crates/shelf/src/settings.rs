@@ -7,6 +7,7 @@ use crate::{
     books::{Column, Layout, Picture},
     catalogue::Download,
     details::{labelled, time_text},
+    keeper::Every,
     library_view::{Librarian, LibraryView, Message},
     places::Visit,
     sides::Sides,
@@ -37,9 +38,9 @@ pub const SMALLEST_WINDOW: Size<Pixels> = Size {
     width: px(960.0),
     height: px(560.0),
 };
-const SECTIONS: usize = 8;
+const SECTIONS: usize = 10;
 /// Its row on the page.
-pub const DEVICES_ROW: usize = 3;
+pub const DEVICES_ROW: usize = 4;
 /// Of the page, from which two sections are side by side.
 const TWO_COLUMNS: f32 = 720.0;
 const LINE_WIDTH: f32 = 640.0;
@@ -65,6 +66,11 @@ pub struct Settings {
     /// Whether to ask others for books and covers.
     pub is_online: bool,
     pub shared_folder: Option<PathBuf>,
+    /// Their new books are added.
+    pub watched: Vec<PathBuf>,
+    /// None is a folder beside the library.
+    pub backup_folder: Option<PathBuf>,
+    pub backup_every: Every,
     pub sides: Sides,
     /// Of the table.
     pub columns: Vec<Column>,
@@ -116,6 +122,9 @@ impl Default for Settings {
             colors: None,
             is_online: true,
             shared_folder: None,
+            watched: Vec::new(),
+            backup_folder: None,
+            backup_every: Every::Day,
             sides: Sides::default(),
             columns: vec![Column::Title, Column::Author, Column::Shelf, Column::Added],
             goals: Goals::new(),
@@ -196,6 +205,7 @@ impl LibraryView {
         self.save_details(window, cx);
         self.settings.is_open = true;
         window.focus(&self.settings.focus, cx);
+        self.keep_soon(Duration::ZERO, window, cx);
         cx.notify();
 
         let books = self.settings.saved.books.clone();
@@ -354,7 +364,7 @@ impl LibraryView {
         });
     }
 
-    fn ask_for_path(
+    pub fn ask_for_path(
         &self,
         is_folder: bool,
         window: &mut Window,
@@ -449,11 +459,13 @@ impl LibraryView {
     ) -> Div {
         let sections = [
             self.books_section(theme, cx),
+            self.watched_section(theme, cx),
             self.colors_section(theme, cx),
             self.online_section(theme, cx),
             self.catalogue_section(theme, cx),
             self.files_section(theme, cx),
             self.shared_section(theme, cx),
+            self.backup_section(theme, cx),
             self.devices_section(theme, cx),
             credits_section(theme),
         ];
@@ -463,7 +475,7 @@ impl LibraryView {
             .position(|it| it.contains_focused(window, cx));
         if let Some(section) = focused.filter(|_| window.last_input_was_keyboard()) {
             // The last two have a row of their own.
-            let row = (section / 2).max(section.saturating_sub(3));
+            let row = (section / 2).max(section.saturating_sub(4));
             self.settings.scroll.scroll_to_item(row);
         }
         let sections = sections.into_iter().zip(handles);
@@ -472,7 +484,7 @@ impl LibraryView {
         let (left, _) = self.side_widths(window);
         let width = f32::from(window.viewport_size().width) - left;
         let is_wide = width >= TWO_COLUMNS;
-        let rows = [2, 2, 2, 1, 1].map(|count| {
+        let rows = [2, 2, 2, 2, 1, 1].map(|count| {
             let row = div().flex().when(!is_wide, |row| row.flex_col());
             row.gap_4().pb_4().children(sections.by_ref().take(count))
         });
@@ -861,8 +873,8 @@ mod tests {
         cx.simulate_keystrokes(secondary!(","));
         assert!(view.read_with(cx, |view, _| view.settings.is_open));
 
-        // The side bar, the folder, three choices of colours, then the switch.
-        cx.simulate_keystrokes("tab tab tab tab tab tab space");
+        // The side bar, two folders, three choices of colours, then the switch.
+        cx.simulate_keystrokes("tab tab tab tab tab tab tab space");
         wait(&view, cx, |_| !saved(folder.path()).is_online);
         cx.simulate_keystrokes("shift-tab enter");
         wait(&view, cx, |_| {

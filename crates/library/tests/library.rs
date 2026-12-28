@@ -3,9 +3,9 @@
 
 use jiff::{civil::Date, tz::TimeZone};
 use library::{
-    About, Change, Cover, FileState, Found, Kind, Library, Order, PAGES_A_DAY, Sort,
-    Statistics, Store, Tag, View, find_books, list, markdown, matches, new_item,
-    replace_file,
+    About, Change, Cover, FileState, Found, Kind, Library, Order, PAGES_A_DAY, SETTLED,
+    Sort, Statistics, Store, Tag, View, Watch, find_books, list, markdown, matches,
+    new_item, replace_file,
 };
 use rusqlite::Connection;
 use serde_json::{Map, Value, json};
@@ -14,6 +14,7 @@ use std::{
     collections::HashSet,
     fs,
     path::{Path, PathBuf},
+    time::Instant,
 };
 use tempfile::TempDir;
 
@@ -1131,4 +1132,259 @@ fn counts_what_was_read() {
     for wrong in ["", "2026-13", "2026-02-30", "2026-12-271"] {
         assert_eq!(count(Kind::Finished.place(wrong)), 0);
     }
+}
+
+/// Looks until nothing can be added any more.
+fn look(library: &mut Library, folder: &Path, watch: &mut Watch) -> usize {
+    let (mut added, mut now) = (0, Instant::now());
+    loop {
+        let folders = [folder.into()];
+        let looked = library.look(&folders, watch, now, &nothing).unwrap();
+        now += SETTLED;
+        added += looked.added;
+        if !looked.is_waiting {
+            return added;
+        }
+    }
+}
+
+const STORY: &str = "<FictionBook><description><title-info><book-title>Momo\
+    </book-title></title-info></description><body><section><p>Once</p></section></body>\
+    </FictionBook>";
+
+#[test]
+fn a_watched_folder_gives_each_book_once() {
+    let (folder, mut library) = new_library();
+    let watched = folder.path().join("watched");
+    let mut watch = Watch::default();
+    let mut look = |library: &mut Library| look(library, &watched, &mut watch);
+    assert_eq!(look(&mut library), 0, "the folder is not there yet");
+
+    let file = write(&folder, "watched/new/momo.fb2", STORY);
+    write(&folder, "watched/notes.txt", "no book");
+    write(&folder, "watched/.Trash-1000/old.fb2", STORY);
+    assert_eq!(look(&mut library), 1);
+    assert_eq!(titles(&library, ""), ["Momo"]);
+    assert!(!library.undo().unwrap(), "the user did not do it");
+    assert_eq!(look(&mut library), 0);
+
+    // Removed, then the disk is away for a while and the file has another name.
+    let book = library.shelf(Order::Added).unwrap().books[0].item.clone();
+    set(&mut library, &book, json!({ "removed": true }));
+    let away = folder.path().join("away");
+    fs::rename(&watched, &away).unwrap();
+    assert_eq!(look(&mut library), 0);
+    fs::rename(&away, &watched).unwrap();
+    fs::rename(&file, watched.join("renamed.fb2")).unwrap();
+    assert_eq!(look(&mut library), 0);
+    assert_eq!(titles(&library, ""), [""; 0]);
+
+    // By hand it can come back.
+    add(&mut library, &watched.join("renamed.fb2"));
+    assert_eq!(titles(&library, ""), ["Momo"]);
+}
+
+#[test]
+fn a_watched_folder_waits_until_a_file_is_complete() {
+    let (folder, mut library) = new_library();
+    let watched = [folder.path().join("watched")];
+    let mut watch = Watch::default();
+    let mut now = Instant::now();
+    let mut look_after = |wait| {
+        now += wait;
+        library.look(&watched, &mut watch, now, &nothing).unwrap()
+    };
+    for end in [30, 60, STORY.len()] {
+        write(&folder, "watched/momo.fb2", &STORY[..end]);
+        let looked = look_after(SETTLED);
+        assert!(looked.added == 0 && looked.is_waiting);
+    }
+    let soon = look_after(SETTLED / 2);
+    assert!(soon.added == 0 && soon.is_waiting);
+    assert_eq!(look_after(SETTLED / 2).added, 1);
+
+    let mut look = || look_after(SETTLED);
+
+    // One that stopped halfway is tried again as soon as it goes on.
+    let path = write(&folder, "watched/emma.fb2", "PK half");
+    write(&folder, "watched/empty.fb2", "");
+    look();
+    assert_eq!(look().unreadable, std::slice::from_ref(&path));
+    let looked = look();
+    assert!(!looked.is_waiting && looked.unreadable == std::slice::from_ref(&path));
+    fs::write(&path, STORY.replace("Momo", "Emma")).unwrap();
+    assert!(look().is_waiting);
+    assert_eq!(look().added, 1);
+}
+
+fn backup_folder(folder: &TempDir) -> PathBuf {
+    let backups = folder.path().join("backups");
+    fs::create_dir_all(&backups).unwrap();
+    backups
+}
+
+fn restore(library: &mut Library, backup: &Path, folder: &Path) -> anyhow::Result<()> {
+    let copy = library.read_backup(backup)?;
+    library.restore(copy, folder)
+}
+
+#[test]
+fn a_backup_brings_everything_back_and_keeps_what_was_there() {
+    let (folder, mut library) = new_library();
+    let backups = backup_folder(&folder);
+    let picture = sha256(b"picture");
+    write(&folder, &format!("library.covers/{picture}"), "picture");
+    let watched = write(&folder, "watched/momo.fb2", STORY);
+    let watched = watched.parent().unwrap();
+    set(
+        &mut library,
+        "work:1",
+        json!({ "title": "One", "rating": 5 }),
+    );
+    library.back_up(&backups).unwrap();
+    let before = library.export_json().unwrap();
+
+    set(&mut library, "work:1", json!({ "rating": 1 }));
+    set(&mut library, "work:2", json!({ "title": "Two" }));
+    assert_eq!(look(&mut library, watched, &mut Watch::default()), 1);
+    let after = library.export_json().unwrap();
+    fs::remove_dir_all(library.picture_folder()).unwrap();
+
+    let first = library.backups(&backups).unwrap().remove(0);
+    restore(&mut library, &first.path, &backups).unwrap();
+    assert_eq!(library.export_json().unwrap(), before);
+    assert!(
+        !library.undo().unwrap(),
+        "the steps belong to what was there"
+    );
+    assert!(library.picture_folder().join(&picture).exists());
+    assert_eq!(look(&mut library, watched, &mut Watch::default()), 1);
+
+    let made = library.backups(&backups).unwrap();
+    assert_eq!((made.len(), &made[1]), (2, &first));
+    restore(&mut library, &made[0].path, &backups).unwrap();
+    assert_eq!(library.export_json().unwrap(), after);
+    let backups = fs::read_dir(backups).unwrap().flatten();
+    for file in backups.map(|entry| entry.path()).filter(|it| it.is_file()) {
+        let name = file.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(name.starts_with("Shelf "), "left behind: {name}");
+    }
+}
+
+#[test]
+fn misses_files_that_were_added_after_a_restore() {
+    let (folder, mut library) = new_library();
+    let backups = backup_folder(&folder);
+    // Each file is added under another name of this device.
+    for name in ["one.txt", "two.txt", "three.txt"] {
+        let path = write(&folder, name, name);
+        add(&mut library, &path);
+        library.back_up(&backups).unwrap();
+        let last = library.backups(&backups).unwrap().remove(0).path;
+        restore(&mut library, &last, &backups).unwrap();
+    }
+    drop(library);
+    // Without the index, only the store knows who added them.
+    fs::remove_file(folder.path().join("library.files")).unwrap();
+    fs::remove_dir_all(folder.path().join("books")).unwrap();
+
+    let library = open(&folder);
+    let checked = library.check().unwrap();
+    assert_eq!(checked.len(), 3);
+    for (book, state) in checked {
+        assert!(
+            matches!(state, FileState::Bad(_)),
+            "{}: {state:?}",
+            book.title
+        );
+    }
+}
+
+#[test]
+fn a_backup_is_complete_while_the_library_changes() {
+    let (folder, library) = new_library();
+    let backups = backup_folder(&folder);
+    let mut writer = open(&folder);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for number in 0..200 {
+                // Both fields are one change.
+                let fields = json!({ "title": "t", "rating": number, "page": number });
+                set(&mut writer, "work:1", fields);
+            }
+        });
+        for _ in 0..5 {
+            library.back_up(&backups).unwrap();
+        }
+    });
+    for backup in library.backups(&backups).unwrap() {
+        let copy = library.read_backup(&backup.path).unwrap();
+        let store = Store::open(&copy, "desk").unwrap();
+        let book = store.item("work:1").unwrap();
+        assert_eq!(book.get("rating"), book.get("page"));
+    }
+}
+
+#[test]
+fn a_damaged_backup_changes_nothing() {
+    let (folder, mut library) = new_library();
+    let backups = backup_folder(&folder);
+    for number in 0..500 {
+        let title = format!("{number} {}", "long ".repeat(20));
+        set(
+            &mut library,
+            &format!("work:{number}"),
+            json!({ "title": title }),
+        );
+    }
+    library.back_up(&backups).unwrap();
+    let good = library.backups(&backups).unwrap().remove(0).path;
+    let bytes = fs::read(&good).unwrap();
+    let before = library.export_json().unwrap();
+
+    let mut spoiled = bytes.clone();
+    let middle = bytes.len() / 2;
+    spoiled[middle..middle + 9000].fill(7);
+    let other = folder.path().join("other.db");
+    Connection::open(&other)
+        .and_then(|it| it.execute_batch("CREATE TABLE books (title TEXT)"))
+        .unwrap();
+    let other = fs::read(other).unwrap();
+    for bad in [&spoiled, &bytes[..middle], b"", b"no database", &other] {
+        fs::write(&good, bad).unwrap();
+        assert!(restore(&mut library, &good, &backups).is_err());
+        assert_eq!(library.export_json().unwrap(), before);
+        set(&mut library, "work:1", json!({ "rating": bad.len() }));
+        library.undo().unwrap();
+    }
+
+    // Without a place for what is there now, it is not replaced either.
+    fs::write(&good, bytes).unwrap();
+    set(&mut library, "work:1", json!({ "title": "New" }));
+    assert!(restore(&mut library, &good, &folder.path().join("gone")).is_err());
+    assert_eq!(field(&library, "work:1", "title"), "New");
+}
+
+#[test]
+fn keeps_the_last_ten_backups_and_one_of_each_month_before() {
+    let (folder, library) = new_library();
+    let backups = backup_folder(&folder);
+    let name = |day: &str, device: &str| format!("Shelf {day} 10-00-00 {device}.db");
+    let months = ["2020-01-05", "2020-01-20", "2020-02-01", "2020-02-02"];
+    let days = (1..=9).map(|day| format!("2020-03-0{day}"));
+    for day in months.map(String::from).into_iter().chain(days) {
+        fs::write(backups.join(name(&day, "desk")), "").unwrap();
+    }
+    fs::write(backups.join(name("2020-01-01", "other")), "").unwrap();
+    fs::write(backups.join("My 2020-01-01.db"), "").unwrap();
+
+    library.back_up(&backups).unwrap();
+
+    let left = library.backups(&backups).unwrap();
+    let mine = left.iter().filter(|it| it.is_own);
+    let days: Vec<_> = mine.map(|it| it.time.date().to_string()).collect();
+    assert_eq!(days.len(), 12);
+    assert_eq!(days[10..], ["2020-02-02", "2020-01-20"]);
+    assert_eq!(left.len(), 13, "those of other computers stay");
+    assert!(backups.join("My 2020-01-01.db").exists());
 }

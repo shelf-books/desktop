@@ -37,6 +37,7 @@ mod field;
 mod filters;
 mod folders;
 mod groups;
+mod keeper;
 mod library_view;
 mod measure;
 mod notes;
