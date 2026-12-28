@@ -3,14 +3,13 @@
 
 use crate::settings::Settings;
 use anyhow::{Context, Result};
-use library::{Catalogue, Library, device_id, new_item};
+use library::{Catalogue, Library, device_id, new_item, replace_file};
 use std::{
     fs::{self, DirEntry, File},
-    io::{self, Write},
+    io,
     path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicBool},
 };
-use tempfile::NamedTempFile;
 
 /// Where everything is on this computer.
 #[derive(Clone)]
@@ -99,10 +98,7 @@ impl Folders {
     }
 
     fn choose(&self, id: &str) -> Result<()> {
-        let mut new = NamedTempFile::new_in(&self.data)?;
-        new.write_all(id.as_bytes())?;
-        new.persist(self.chosen())?;
-        Ok(())
+        replace_file(&self.chosen(), id.as_bytes())
     }
 
     fn library_file(&self, id: &str) -> PathBuf {

@@ -3,7 +3,7 @@
 
 use library::{
     About, Change, Cover, FileState, Found, Kind, Library, Order, Sort, Store, Tag, View,
-    find_books, list, matches, new_item,
+    find_books, list, matches, new_item, replace_file,
 };
 use rusqlite::Connection;
 use serde_json::{Map, Value, json};
@@ -987,4 +987,16 @@ fn keeps_views_and_takes_changes_back() {
     assert!(names(&library).is_empty());
     library.undo().unwrap();
     assert_eq!(names(&library), ["Sea"]);
+}
+
+#[test]
+fn replaces_a_file_that_is_being_read() {
+    let folder = TempDir::new().unwrap();
+    let path = write(&folder, "settings.json", "old");
+    let mut reader = fs::File::open(&path).unwrap();
+    replace_file(&path, b"new").unwrap();
+
+    assert_eq!(fs::read(&path).unwrap(), b"new");
+    assert_eq!(std::io::read_to_string(&mut reader).unwrap(), "old");
+    assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
 }

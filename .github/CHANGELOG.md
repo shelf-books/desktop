@@ -2,6 +2,11 @@
 
 What changed for people who use Shelf for desktop.
 
+## Unreleased
+
+- **Windows**: settings and the files for Shelf for Android are also saved while another
+  program, such as a virus scanner, reads them.
+
 ## 0.1.0 (2026-12-28)
 
 The first release:

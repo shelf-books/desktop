@@ -9,7 +9,7 @@
 
 use crate::{
     Fields, Library, Timed, change, fields,
-    files::{read, sha256},
+    files::{read, replace_file, sha256},
     follow, list,
 };
 use anyhow::{Result, ensure};
@@ -19,11 +19,9 @@ use serde_json::{Map, Value, json};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs,
-    io::Write,
     path::Path,
 };
 use sync::Change;
-use tempfile::NamedTempFile;
 use unicode_normalization::UnicodeNormalization;
 
 const MAX_FILE: u64 = 64 * 1024 * 1024;
@@ -174,9 +172,7 @@ impl Library {
         let text = backup(&self.everything()?).to_string();
         let path = folder.join(own);
         if fs::read(&path).ok().as_deref() != Some(text.as_bytes()) {
-            let mut file = NamedTempFile::new_in(folder)?;
-            file.write_all(text.as_bytes())?;
-            file.persist(path)?;
+            replace_file(&path, text.as_bytes())?;
         }
         Ok(unreadable)
     }
