@@ -19,6 +19,8 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.17763
+; The system then offers Shelf below "Open with", but the user chooses the program.
+ChangesAssociations=yes
 SetupIconFile=packaging\shelf.ico
 UninstallDisplayIcon={app}\shelf-books.exe
 WizardStyle=modern
@@ -32,6 +34,17 @@ Source: stage\*; DestDir: {app}
 
 [Icons]
 Name: {autoprograms}\Shelf; Filename: {app}\shelf-books.exe
+
+[Registry]
+Root: HKA; Subkey: Software\Classes\Shelf.Book; ValueType: string; ValueData: Shelf; Flags: uninsdeletekey
+Root: HKA; Subkey: Software\Classes\Shelf.Book\DefaultIcon; ValueType: string; ValueData: {app}\shelf-books.exe
+Root: HKA; Subkey: Software\Classes\Shelf.Book\shell\open\command; ValueType: string; ValueData: """{app}\shelf-books.exe"" ""%1"""
+Root: HKA; Subkey: Software\Classes\.epub\OpenWithProgids; ValueType: string; ValueName: Shelf.Book; Flags: uninsdeletevalue
+Root: HKA; Subkey: Software\Classes\.fb2\OpenWithProgids; ValueType: string; ValueName: Shelf.Book; Flags: uninsdeletevalue
+Root: HKA; Subkey: Software\Classes\.mobi\OpenWithProgids; ValueType: string; ValueName: Shelf.Book; Flags: uninsdeletevalue
+Root: HKA; Subkey: Software\Classes\.azw3\OpenWithProgids; ValueType: string; ValueName: Shelf.Book; Flags: uninsdeletevalue
+Root: HKA; Subkey: Software\Classes\.pdf\OpenWithProgids; ValueType: string; ValueName: Shelf.Book; Flags: uninsdeletevalue
+Root: HKA; Subkey: Software\Classes\.cbz\OpenWithProgids; ValueType: string; ValueName: Shelf.Book; Flags: uninsdeletevalue
 
 [Run]
 Filename: {app}\shelf-books.exe; Description: {cm:LaunchProgram,Shelf}; Flags: nowait postinstall skipifsilent

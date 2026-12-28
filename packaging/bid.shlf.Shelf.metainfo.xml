@@ -14,6 +14,16 @@
       by shelves, lists and ratings. No account, no ads, no tracking.
     </p>
   </description>
+  <provides>
+    <binary>shelf-books</binary>
+    <mediatype>application/epub+zip</mediatype>
+    <mediatype>application/x-fictionbook+xml</mediatype>
+    <mediatype>application/x-zip-compressed-fb2</mediatype>
+    <mediatype>application/x-mobipocket-ebook</mediatype>
+    <mediatype>application/vnd.amazon.mobi8-ebook</mediatype>
+    <mediatype>application/pdf</mediatype>
+    <mediatype>application/vnd.comicbook+zip</mediatype>
+  </provides>
   <launchable type="desktop-id">bid.shlf.Shelf.desktop</launchable>
   <url type="homepage">https://shlf.bid</url>
   <url type="bugtracker">https://github.com/shelf-books/desktop/issues</url>
