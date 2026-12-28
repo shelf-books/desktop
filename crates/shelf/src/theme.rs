@@ -158,7 +158,7 @@ impl Theme {
     }
 }
 
-struct Tooltip(SharedString, Theme);
+pub struct Tooltip(pub SharedString, pub Theme);
 
 impl Render for Tooltip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {

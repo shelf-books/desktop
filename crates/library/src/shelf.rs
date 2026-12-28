@@ -5,12 +5,14 @@ use crate::{
     Tag,
     catalogue::{Found, author_of},
 };
+use jiff::civil::Date;
 use memchr::memmem::Finder;
 use serde::{Deserialize, Serialize};
 use std::{
     cmp::Reverse,
     collections::{BTreeSet, HashMap},
-    ops::Range,
+    iter,
+    ops::{Range, RangeInclusive},
     sync::{Arc, OnceLock},
 };
 use unicode_normalization::UnicodeNormalization;
@@ -35,11 +37,20 @@ pub struct Book {
     pub pages: i64,
     pub rating: i64,
     pub finished: i64,
-    /// The years in which it was read.
-    pub years_read: Vec<i16>,
+    /// Every time it was read, the earliest first.
+    pub readings: Vec<Reading>,
     /// Only its beginning.
     pub description: String,
     pub has_file: bool,
+}
+
+/// From when to when a book was read.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct Reading {
+    pub started: Date,
+    /// Today while it is being read.
+    pub ended: Date,
+    pub is_finished: bool,
 }
 
 /// What books have in common. With a value it is a place, such as `author:Jane Austen`.
@@ -58,14 +69,17 @@ pub enum Kind {
     Shelf,
     /// The number of pages from which on, one of `LENGTHS`.
     Length,
-    /// The year in which it was read.
+    /// The year, month or day on which it was finished, such as `2026-12`.
     Finished,
+    /// The same, but any on which it was being read. Only statistics lead there.
+    Reading,
 }
 
 pub const LENGTHS: [i64; 4] = [1, 150, 300, 500];
 
 impl Kind {
-    pub const ALL: [Kind; 10] = [
+    /// What books can be filtered by.
+    pub const FILTERS: [Kind; 10] = [
         Kind::Author,
         Kind::Series,
         Kind::Category,
@@ -90,6 +104,7 @@ impl Kind {
             Kind::Shelf => "shelf",
             Kind::Length => "length",
             Kind::Finished => "finished",
+            Kind::Reading => "reading",
         }
     }
 
@@ -100,7 +115,8 @@ impl Kind {
     /// The kind and value of a place.
     pub fn of(place: &str) -> Option<(Kind, &str)> {
         let (name, value) = place.split_once(':')?;
-        let kind = Kind::ALL.into_iter().find(|it| it.name() == name)?;
+        let mut kinds = Kind::FILTERS.into_iter().chain([Kind::Reading]);
+        let kind = kinds.find(|it| it.name() == name)?;
         Some((kind, value))
     }
 }
@@ -130,6 +146,10 @@ impl Book {
         if let Some((kind, value)) = Kind::of(place) {
             return match kind {
                 Kind::Category | Kind::Tag => self.tags.iter().any(|it| **it == *value),
+                Kind::Finished => {
+                    period(value).is_some_and(|it| self.is_finished_in(&it))
+                }
+                Kind::Reading => period(value).is_some_and(|it| self.is_read_in(&it)),
                 _ => self.values(kind).any(|it| it == value),
             };
         }
@@ -151,6 +171,31 @@ impl Book {
         shorter.unwrap_or(0)
     }
 
+    pub fn finished_on(&self) -> impl Iterator<Item = Date> {
+        let finished = self.readings.iter().filter(|it| it.is_finished);
+        finished.map(|it| it.ended)
+    }
+
+    pub fn is_finished_in(&self, days: &RangeInclusive<Date>) -> bool {
+        self.finished_on().any(|day| days.contains(&day))
+    }
+
+    pub fn is_read_in(&self, days: &RangeInclusive<Date>) -> bool {
+        self.days_read(days).next().is_some()
+    }
+
+    /// The first and last day of each reading, as far as they are in `days`.
+    pub(crate) fn days_read(
+        &self,
+        days: &RangeInclusive<Date>,
+    ) -> impl Iterator<Item = (Date, Date)> {
+        let readings = self.readings.iter().map(|reading| {
+            let start = reading.started.max(*days.start());
+            (start, reading.ended.min(*days.end()))
+        });
+        readings.filter(|(start, end)| start <= end)
+    }
+
     /// Tags and categories are both all tags.
     fn values(&self, kind: Kind) -> Box<dyn Iterator<Item = String> + '_> {
         let one =
@@ -166,11 +211,28 @@ impl Book {
             Kind::Language => one(self.spoken()),
             Kind::Shelf => Box::new([self.shelf.clone()].into_iter()),
             Kind::Length => number(self.length()),
-            Kind::Finished => Box::new(self.years_read.iter().map(i16::to_string)),
+            Kind::Finished => {
+                let years = self.finished_on().map(|it| it.year());
+                let years: BTreeSet<_> = years.collect();
+                Box::new(years.into_iter().map(|it| it.to_string()))
+            }
+            Kind::Reading => Box::new(iter::empty()),
             Kind::Decade => number(self.year / 10 * 10),
             Kind::Rating => number(self.rating),
         }
     }
+}
+
+/// The days of a year, month or day, such as `2026`, `2026-12` or `2026-12-27`.
+pub(crate) fn period(text: &str) -> Option<RangeInclusive<Date>> {
+    let first = format!("{text}{}", "0000-01-01".get(text.len()..)?);
+    let first = first.parse::<Date>().ok()?;
+    let last = match text.len() {
+        4 => first.last_of_year(),
+        7 => first.last_of_month(),
+        _ => first,
+    };
+    Some(first..=last)
 }
 
 /// Whether a book has one of the places of every kind there is in `filter`.

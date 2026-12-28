@@ -20,6 +20,7 @@ use crate::{
     settings::{Left, OpenSettings, Settings, SettingsPage},
     several::{EditBook, OpenMenu, SelectAll, Several},
     sides::ToggleLeft,
+    statistics::{STATISTICS, StatisticsPage},
     suggestions::Suggestions,
     texts::TEXTS,
     theme::{Colors, FONT, GAP, SERIF, Theme, icon, load_book_fonts, shadow},
@@ -270,6 +271,7 @@ pub struct LibraryView {
     pub message: Option<Message>,
     hiding: Task<()>,
     pub settings: SettingsPage,
+    pub statistics: StatisticsPage,
     pub devices: Devices,
     pub reader: Option<Entity<Reader>>,
     opening: Task<()>,
@@ -364,6 +366,7 @@ impl LibraryView {
             message: None,
             hiding: Task::ready(()),
             settings: SettingsPage::open(settings, cx),
+            statistics: StatisticsPage::new(window, cx),
             devices,
             reader: None,
             opening: Task::ready(()),
@@ -584,6 +587,10 @@ impl LibraryView {
             (self.shown, self.place) = (Vec::new(), None);
             return self.find_notes(cx);
         }
+        if self.visit.is_statistics() {
+            self.searching = self.load_statistics(cx);
+            return;
+        }
         let shelf = self.newest.clone();
         let query = self.search.read(cx).text().to_owned();
         let visit = self.visit.clone();
@@ -663,6 +670,7 @@ impl LibraryView {
     ) {
         if matches!(event, FieldEvent::Changed) {
             search.update(cx, |search, _| search.mark_saved());
+            self.leave_statistics(cx);
             self.scroll_to_top();
             self.show_books(cx);
             self.suggest(cx);
@@ -1279,6 +1287,7 @@ impl LibraryView {
                 None if field == CATALOGUE => icon!("search"),
                 None if field == FOR_YOU => icon!("compass"),
                 None if field == NOTES => icon!("notebook-pen"),
+                None if field == STATISTICS => icon!("chart-column"),
                 None if field.starts_with("view:") => icon!("list-filter"),
                 None => match Visit::to(field.clone()).index() {
                     Some(kind) => picture(kind),
@@ -1368,7 +1377,7 @@ impl LibraryView {
             Some(_) => self.values.len(),
             None => self.shown.len(),
         };
-        let has_count = !self.visit.is_catalogue();
+        let has_count = !self.visit.is_catalogue() && !self.visit.is_statistics();
         let count = has_count.then(|| {
             let count = div().text_color(theme.muted).child(count.to_string());
             count.flex_none()
@@ -1440,6 +1449,12 @@ impl LibraryView {
             let page = details.page(&facts, &self.books, window, cx);
             let area = area.child(middle.child(buttons).child(page));
             return self.with_edges(area, theme, window, cx);
+        }
+
+        if self.visit.is_statistics() {
+            let page = self.statistics_page(theme, window, cx);
+            let middle = middle.child(self.head(theme, window, cx)).child(page);
+            return self.with_edges(area.child(middle), theme, window, cx);
         }
 
         let books = match self.visit.index() {
@@ -1588,7 +1603,7 @@ fn places(shelf: &Shelf, views: &[View], lists: BTreeMap<String, String>) -> Vec
     let shelves = TEXTS.shelves();
     let shelves = shelves.map(|(field, name, _)| (field.into(), name.into()));
     let place = |(field, name): (String, String)| {
-        let is_shelf = ![CATALOGUE, FOR_YOU, NOTES].contains(&&*field)
+        let is_shelf = ![CATALOGUE, FOR_YOU, NOTES, STATISTICS].contains(&&*field)
             && !PAGES.map(Kind::name).contains(&&*field);
         let count = counts.get(&*field).copied().unwrap_or(0);
         let count = is_shelf.then_some(count);
@@ -1600,6 +1615,7 @@ fn places(shelf: &Shelf, views: &[View], lists: BTreeMap<String, String>) -> Vec
     let catalogue = [
         (CATALOGUE.into(), TEXTS.catalogue.into()),
         (FOR_YOU.into(), TEXTS.for_you.into()),
+        (STATISTICS.into(), TEXTS.statistics.into()),
     ];
     let all = all.into_iter().chain(catalogue);
     let views = views.iter().map(|view| {
