@@ -6359,7 +6359,7 @@ dependencies = [
 [[package]]
 name = "reader"
 version = "0.1.0"
-source = "git+https://github.com/shelf-books/site?rev=4cf21f0#4cf21f04548053344ee6aacc324f898044e14574"
+source = "git+https://github.com/shelf-books/site?rev=77f5d86#77f5d86e504da3aea83fcc87800c74571b7c5bd1"
 dependencies = [
  "books",
  "facts",

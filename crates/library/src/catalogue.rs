@@ -5,7 +5,7 @@ use crate::{Kind, Tag, files, folder::MAX_COVER, offline, shelf, shelf::plain};
 use anyhow::{Context, Result, anyhow, ensure};
 use reader::{
     Snapshot,
-    views::{Error, Options, Sort},
+    views::{Error, Options, Sort, Suggested},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -89,6 +89,11 @@ struct Page {
 #[derive(Deserialize)]
 struct IsbnMatch {
     book: Found,
+}
+
+#[derive(Deserialize)]
+struct Suggestions {
+    results: Vec<Suggested>,
 }
 
 pub fn author_of(found: &Found) -> String {
@@ -427,6 +432,12 @@ impl Catalogue {
         self.get(&format!("{path}?language={language}"), None)
     }
 
+    /// What shlf.bid suggests to readers of one book.
+    pub(crate) fn suggested(&self, id: u32, language: &str) -> Result<Vec<Suggested>> {
+        let path = format!("recommend?ids={id}&language={language}");
+        Ok(self.get::<Suggestions>(&path, None)?.results)
+    }
+
     /// The book with this ISBN, else with this title and author. None without internet.
     pub fn find(&self, isbn: &str, title: &str, author: &str) -> Option<Found> {
         if let Ok(found) = self.isbn(isbn) {
@@ -450,7 +461,7 @@ impl Catalogue {
         Ok(body.read_to_vec()?)
     }
 
-    fn offline(&self) -> Option<Arc<Snapshot>> {
+    pub(crate) fn offline(&self) -> Option<Arc<Snapshot>> {
         self.offline
             .read()
             .unwrap_or_else(PoisonError::into_inner)

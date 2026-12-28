@@ -15,7 +15,7 @@ getrandom = "0.4"
 hex = "0.4"
 jiff = "1.1"
 memchr = "2.8"
-reader = { git = "https://github.com/shelf-books/site", rev = "4cf21f0" }
+reader = { git = "https://github.com/shelf-books/site", rev = "77f5d86" }
 rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache"] }
 sanitize-filename = "0.6"
 serde = { version = "1.0", features = ["derive"] }
