@@ -13,9 +13,14 @@ use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
     io::{Read, SeekFrom},
+    marker,
     path::{Path, PathBuf},
+    sync::Arc,
 };
-use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+use tokio::{
+    io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
+    task::spawn_blocking,
+};
 use tokio_util::sync::CancellationToken;
 
 const FILE_LIMIT: u64 = 4 << 30;
@@ -34,6 +39,8 @@ pub struct Transfer {
     cancel: CancellationToken,
 }
 
+pub type Find = Arc<dyn Fn(&str) -> Option<PathBuf> + Send + marker::Sync>;
+
 #[derive(Serialize, Deserialize)]
 struct Size {
     size: u64,
@@ -45,6 +52,15 @@ impl Sync {
         let sha256 = hash(path)?;
         self.inner.devices.add_file(&sha256, path)?;
         Ok(sha256)
+    }
+
+    /// `find` gets the hash of a book or cover that was not shared or has moved, and
+    /// returns where it is. It may be slow.
+    pub fn find_files_with(
+        &self,
+        find: impl Fn(&str) -> Option<PathBuf> + Send + marker::Sync + 'static,
+    ) {
+        *lock(&self.inner.find) = Arc::new(find);
     }
 
     /// Gets a file from any connected device. Continues where an earlier try stopped.
@@ -81,10 +97,8 @@ impl Inner {
         from: u64,
         send: &mut SendStream,
     ) -> Result<()> {
-        let Some(path) = self.devices.file(sha256)? else {
-            bail!(Error::NotFound);
-        };
         ensure!(self.may_get(device, sha256)?, Error::NotFound);
+        let path = self.find_file(sha256).await?.ok_or(Error::NotFound)?;
 
         let mut file = tokio::fs::File::open(path).await?;
         let size = file.metadata().await?.len();
@@ -100,6 +114,17 @@ impl Inner {
             send.write_all(&buffer[..length]).await?;
         }
         Ok(())
+    }
+
+    async fn find_file(&self, sha256: &str) -> Result<Option<PathBuf>> {
+        let known = self.devices.file(sha256)?;
+        if known.as_ref().is_some_and(|path| path.is_file()) {
+            return Ok(known);
+        }
+
+        let find = lock(&self.find).clone();
+        let sha256 = sha256.to_owned();
+        Ok(spawn_blocking(move || find(&sha256)).await?)
     }
 
     fn may_get(&self, device: &str, sha256: &str) -> Result<bool> {

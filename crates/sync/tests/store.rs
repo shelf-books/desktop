@@ -4,7 +4,7 @@
 use anyhow::Result;
 use fastrand::Rng;
 use serde_json::{Map, Value, json};
-use std::{fs, path::Path, time::SystemTime};
+use std::{fs, path::Path, thread, time::SystemTime};
 use sync::{Change, Error, Have, Stamped, Store};
 
 fn store(device: &str) -> Store {
@@ -226,4 +226,31 @@ fn numbers_grow_after_a_restart_even_if_the_last_one_was_replaced() -> Result<()
     set(&again, "work:1", json!({ "rating": 3 }), None);
     assert_eq!(again.have()?["a"], last + 1);
     Ok(())
+}
+
+#[test]
+fn several_connections_of_a_device_write_at_once() {
+    for _ in 0..20 {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("library.db");
+        thread::scope(|scope| {
+            for writer in 0..6 {
+                let file = &file;
+                scope.spawn(move || {
+                    for count in 0..10 {
+                        let store = Store::open(file, "a").unwrap();
+                        let item = format!("work:{writer}-{count}");
+                        set(&store, &item, json!({ "rating": 1 }), None);
+                    }
+                });
+            }
+        });
+
+        let changes = everything(&Store::open(&file, "a").unwrap());
+        assert_eq!(changes.len(), 60);
+        let is_later = |pair: &[Stamped]| {
+            pair[0].number < pair[1].number && pair[0].time < pair[1].time
+        };
+        assert!(changes.windows(2).all(is_later));
+    }
 }
