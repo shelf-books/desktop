@@ -1,8 +1,26 @@
-# Shelf for desktop
+<h1 align="center">
+<img src="packaging/bid.shlf.Shelf.svg" width="56" align="absmiddle" alt=""> Shelf for desktop
+</h1>
 
-[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18869/badge)](https://www.bestpractices.dev/projects/18869)
+<p align="center">
+<b>A fast, native book app for Windows and Linux.</b><br>
+No account, no ads, no tracking · <a href="https://shlf.bid">shlf.bid</a>
+</p>
 
-A fast, native book app for Windows and Linux. No account, no ads, no tracking.
+<p align="center">
+<a href="https://github.com/shelf-books/desktop/releases/latest"><img src="https://img.shields.io/github/v/release/shelf-books/desktop?style=flat-square&labelColor=3a2a22&label=version&color=a34a28" alt="Latest version"></a>
+<a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-5c6636?style=flat-square&labelColor=3a2a22" alt="MIT license"></a>
+<a href="https://github.com/shelf-books/desktop/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/shelf-books/desktop/ci.yml?style=flat-square&labelColor=3a2a22&branch=main&label=CI&color=55359c" alt="CI status"></a>
+<a href="https://www.bestpractices.dev/projects/18869"><img src="https://img.shields.io/cii/level/18869?style=flat-square&labelColor=3a2a22&label=best%20practices&color=8a3b5c" alt="OpenSSF Best Practices"></a>
+</p>
+
+<p align="center">
+<a href="https://github.com/shelf-books/desktop/releases/latest/download/shelf-books-windows-x64-setup.exe"><img src=".github/assets/get_windows.png" height="60" alt="Download for Windows"></a>
+<a href="https://snapcraft.io/shelf-books"><img src=".github/assets/get_snap.png" height="60" alt="Get it from the Snap Store"></a>
+<a href="https://aur.archlinux.org/packages/shelf-books-bin"><img src=".github/assets/get_arch.png" height="60" alt="Get it on the AUR for Arch Linux"></a>
+<a href="https://github.com/shelf-books/desktop/releases/latest/download/shelf-books-linux-x64.deb"><img src=".github/assets/get_debian.png" height="60" alt="Download for Debian and Ubuntu"></a>
+<a href="https://github.com/shelf-books/desktop/releases/latest/download/shelf-books-linux-x64.rpm"><img src=".github/assets/get_fedora.png" height="60" alt="Download for Fedora and openSUSE"></a>
+</p>
 
 <p align="center">
 <picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/library_dark.webp"><img src=".github/assets/library_light.webp" width="100%" alt="All books as covers, with shelves and lists at the side"></picture>
@@ -17,19 +35,63 @@ A fast, native book app for Windows and Linux. No account, no ads, no tracking.
 
 ## Install
 
-| System | How |
-|---|---|
-| Windows | The installer or the portable program from the [newest release] |
-| Any Linux | `sudo snap install shelf-books`, or the archive from the [newest release] |
-| Arch | `shelf-books-bin` from the [AUR](https://aur.archlinux.org/packages/shelf-books-bin) |
-| Debian, Ubuntu, Fedora, openSUSE | [Repository with updates][repository], or the package from the [newest release] |
+The buttons above lead to the newest version. With these commands, Shelf also gets
+updates.
 
-There are packages for x64, and for Linux also for ARM. Windows warns about the installer,
-because it has no certificate yet. [How to check a file](.github/SECURITY.md#verify-a-release).
+**Any Linux with Snap**
+
+```sh
+sudo snap install shelf-books
+```
+
+**Arch**, with an AUR helper like `yay`:
+
+```sh
+yay -S shelf-books-bin
+```
+
+Without one, repeat this for each update:
+
+```sh
+sudo pacman -S --needed base-devel git
+git clone https://aur.archlinux.org/shelf-books-bin.git
+cd shelf-books-bin && makepkg -si
+```
+
+**Debian 12 and 13, Ubuntu 24.04, 26.04 and 26.10**
+
+```sh
+system=$(. /etc/os-release; echo "$ID"_"$VERSION_ID" | sed 's/^u/xU/; s/^d/D/')
+packages=https://download.opensuse.org/repositories/home:/tn3w:/shelf-books/$system
+sudo wget -O /etc/apt/keyrings/shelf-books.asc $packages/Release.key
+echo "deb [signed-by=/etc/apt/keyrings/shelf-books.asc] $packages/ /" |
+  sudo tee /etc/apt/sources.list.d/shelf-books.list
+sudo apt update && sudo apt install shelf-books
+```
+
+**Fedora 43 and newer**
+
+```sh
+packages=https://download.opensuse.org/repositories/home:/tn3w:/shelf-books
+sudo dnf config-manager addrepo \
+  --from-repofile=$packages/Fedora_$(rpm -E %fedora)/home:tn3w:shelf-books.repo
+sudo dnf install shelf-books
+```
+
+**openSUSE Tumbleweed**. For Leap, write `openSUSE_Leap_16.0` or `openSUSE_Leap_16.1`:
+
+```sh
+packages=https://download.opensuse.org/repositories/home:/tn3w:/shelf-books
+sudo zypper addrepo $packages/openSUSE_Tumbleweed/home:tn3w:shelf-books.repo
+sudo zypper install shelf-books
+```
+
+**Something else**: the [newest release](https://github.com/shelf-books/desktop/releases/latest) also has a portable program for
+Windows, an archive for any Linux, and packages for ARM.
+
+Windows warns about the installer, because it has no certificate yet: choose "More info"
+and "Run anyway". [How to check a file](.github/SECURITY.md#verify-a-release).
 On your phone, use [Shelf for Android](https://github.com/shelf-books/android).
-
-[newest release]: https://github.com/shelf-books/desktop/releases/latest
-[repository]: https://software.opensuse.org/download.html?project=home:tn3w:shelf-books&package=shelf-books
 
 ## What it does
 
