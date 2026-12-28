@@ -93,8 +93,11 @@ sudo zypper install shelf-books
 **Something else**: the [newest release](https://github.com/shelf-books/desktop/releases/latest) also has a portable program for
 Windows, an archive for any Linux, and packages for ARM.
 
-Windows warns about the installer, because it has no certificate yet: choose "More info"
-and "Run anyway". [How to check a file](.github/SECURITY.md#verify-a-release).
+The installer for Windows has no certificate yet, so Edge holds it back. In the list of
+downloads, choose "…" beside it and "Keep", then "Keep anyway" behind the arrow of the button
+"Delete". If Windows itself warns, choose "More info" and "Run anyway".
+[How to check a file](.github/SECURITY.md#verify-a-release).
+
 On your phone, use [Shelf for Android](https://github.com/shelf-books/android).
 
 ## What it does
