@@ -35,6 +35,9 @@ const PROTECTED_KINDLE: &[u8] = b"\xeaDRMION\xee";
 const HEAD: usize = 4096;
 const LONGEST_WRAPPED_LINE: usize = 100;
 const QUOTE_LENGTH: usize = 32;
+const LONGEST_MARK: usize = 4;
+/// In bytes. A link to something longer leads to a chapter.
+const LONGEST_NOTE: usize = 10_000;
 
 /// The book needs a key or password. Found with `error.is::<Protected>()`.
 #[derive(Debug)]
@@ -386,6 +389,51 @@ impl Text {
         found.or(Some(first))
     }
 
+    /// The note that belongs to the link at a byte of a block, if it is the mark of one.
+    pub fn note(&self, block: &Block, byte: usize) -> Option<Vec<Block>> {
+        let mut spans = block.spans.iter().filter(|it| it.range.contains(&byte));
+        let (link, target) = spans.find_map(|span| match &span.style {
+            Style::Link(target) => Some((&span.range, target)),
+            _ => None,
+        })?;
+        let shown = &block.text[link.clone()];
+        let mark = mark_in(shown)?;
+        // A mark before all text is the way back from a note.
+        let is_first = block.text[..link.start].trim().is_empty();
+        let is_chapter = self.contents.iter().any(|it| *it.target == **target);
+        if is_first || is_chapter {
+            return None;
+        }
+
+        let (_, id) = target.split_once('#')?;
+        let place = self.follow(target)?;
+        let section = self.read(place.section).ok()?;
+        let blocks = &section.blocks[place.block..];
+        if !blocks.first()?.ids.iter().any(|it| it == id) {
+            return None;
+        }
+        let last = blocks
+            .iter()
+            .position(|it| it.ends.iter().any(|it| it == id));
+        // The number of a note can be a paragraph of its own.
+        let text = blocks.iter().position(|it| mark_in(&it.text).is_none())?;
+        let note = &blocks[..=last.unwrap_or(0).max(text)];
+
+        let is_raised = block
+            .spans
+            .iter()
+            .any(|it| it.style == Style::Raised && it.range.contains(&byte));
+        let is_number = mark.chars().all(char::is_alphanumeric);
+        let is_same = note[0]
+            .text
+            .trim_start_matches(['[', '('])
+            .starts_with(mark)
+            || matches!(note[0].kind, Kind::Entry(Some(it)) if it.to_string() == mark);
+        let is_mark = is_raised || !is_number || shown.trim() != mark || is_same;
+        let length = note.iter().map(|it| it.text.len()).sum::<usize>();
+        (is_mark && length <= LONGEST_NOTE).then(|| note.to_vec())
+    }
+
     pub fn position(&self, section: &Section, block: usize, byte: usize) -> Position {
         let start = section.counted_before(block, byte);
         let (before, after) = section.counted.split_at(start);
@@ -477,6 +525,16 @@ impl Text {
         let place = sections.iter().find_map(|section| section.place_of(byte));
         place.unwrap_or_else(|| sections[sections.len() - 1].end())
     }
+}
+
+/// The number or sign of a note, such as `12` in `[12]`.
+fn mark_in(text: &str) -> Option<&str> {
+    let mark = text.trim().trim_matches(['[', ']', '(', ')', '.']);
+    let is_known = |it: char| it.is_alphanumeric() || "*†‡§¶".contains(it);
+    let is_mark = !mark.is_empty()
+        && mark.chars().count() <= LONGEST_MARK
+        && mark.chars().all(is_known);
+    is_mark.then_some(mark)
 }
 
 fn byte_of(text: &str, offset: usize) -> usize {

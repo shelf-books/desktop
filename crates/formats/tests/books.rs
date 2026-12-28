@@ -320,6 +320,39 @@ fn skips_missing_files_and_keeps_links_in_the_archive() {
 }
 
 #[test]
+fn tells_notes_from_other_links() {
+    let story = r##"<p>One<sup><a href="#a">1</a></sup> two<a href="#b">[2]</a>
+        three<a href="1.xhtml#c">3</a> four<a href="#d">*</a> see <a href="#e">5</a>
+        and <a href="#a">more</a><a href="#gone">[6]</a></p>
+        <aside id="a"><p><a href="#x">1</a> First</p><p>and more</p></aside>
+        <p id="b">Second</p><p>The story goes on.</p>
+        <p><a id="d">*</a> Fourth</p><p>The story ends.</p><h2 id="e">V</h2>"##;
+    let end = r##"<dl><dt id="c">3</dt><dd>Third</dd><dt id="f">4</dt></dl>"##;
+    let book = epub(&[story, end], "", &[]);
+    let text = text(&book);
+    let section = text.section(0).unwrap();
+    let block = &section.blocks[0];
+    let links = block.spans.iter();
+    let links = links.filter(|it| matches!(it.style, Style::Link(_)));
+    let notes = links.map(|link| {
+        let note = text.note(block, link.range.start).unwrap_or_default();
+        note.into_iter().map(|it| it.text).collect::<Vec<_>>()
+    });
+    let expected: [&[&str]; 7] = [
+        &["1 First", "and more"],
+        &["Second"],
+        &["3", "Third"],
+        &["* Fourth"],
+        &[],
+        &[],
+        &[],
+    ];
+    assert_eq!(notes.collect::<Vec<_>>(), expected);
+    let back = &section.blocks[1];
+    assert!(text.note(back, 0).is_none());
+}
+
+#[test]
 fn positions_count_as_agreed() {
     let (book, section) = chapter(
         "<title>t</title><h1>Mo&shy;mo</h1> <img src='a.png' alt='no'/>

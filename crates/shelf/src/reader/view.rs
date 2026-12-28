@@ -8,7 +8,8 @@ use super::*;
 impl Reader {
     fn draw(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
         for page in self.pages_in_view() {
-            let origin = bounds.origin + point(self.page_left(page, window), px(HEAD));
+            let top = self.pages.style.top;
+            let origin = bounds.origin + point(self.page_left(page, window), top);
             for piece in &self.pages.pages[page] {
                 self.draw_marks(piece, origin, window);
                 self.draw_piece(piece, origin, window, cx);
@@ -54,7 +55,7 @@ impl Reader {
         }
     }
 
-    fn draw_piece(
+    pub(super) fn draw_piece(
         &self,
         piece: &Piece,
         origin: Point<Pixels>,
@@ -90,19 +91,16 @@ impl Reader {
 
     fn pages(&self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let pages = self.pages_in_view();
-        let start = self.pages.start_of(pages.start);
-        let end = match pages.end < self.pages.pages.len() {
-            true => self.pages.start_of(pages.end),
-            false => (usize::MAX, 0),
-        };
-        let chapter = self.chapter(start).unwrap_or(&self.title).to_owned();
+        let spots = self.pages.spots(&pages);
+        let chapter = self.chapter(spots.start).unwrap_or(&self.title).to_owned();
         let value = match text_of(&self.typesetter.book) {
-            Some(_) => self.pages.text(&(start..end)),
+            Some(_) => self.pages.text(&spots),
             None => format!("{} {}", TEXTS.page, self.progress()),
         };
         let is_on_link = self
             .spot_at(window.mouse_position(), window)
             .is_some_and(|(spot, is_on)| is_on && self.pages.link_at(spot).is_some());
+        let buttons = self.enlarge_buttons(self.shows_controls(window), window, cx);
         let reader = cx.entity();
         let drawn = canvas(
             |_, _, _| (),
@@ -129,6 +127,20 @@ impl Reader {
             .on_scroll(cx.listener(Self::wheel))
             .child(drawn.size_full())
             .children(self.broken_pages(window))
+            .children(buttons)
+    }
+
+    fn shows_controls(&self, window: &Window) -> bool {
+        self.are_controls_shown
+            || self.panel.is_some()
+            || self.is_look_open
+            || !(self.focus.is_focused(window) || self.above.is_focused(window))
+    }
+
+    /// Behind buttons that lie on a page.
+    fn cover(&self, is_shown: bool, area: Div) -> Div {
+        let is_on_page = is_shown && self.pages.style.top < px(HEAD);
+        area.when(is_on_page, |it| it.bg(self.theme().page.alpha(0.92)))
     }
 
     fn controls(
@@ -137,10 +149,7 @@ impl Reader {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let theme = self.theme();
-        let is_shown = self.are_controls_shown
-            || self.panel.is_some()
-            || self.is_look_open
-            || !self.focus.is_focused(window);
+        let is_shown = self.shows_controls(window);
         let is_marked = self.bookmark().is_some();
         let bookmark = match is_marked {
             true => icon!("bookmark-filled"),
@@ -193,12 +202,24 @@ impl Reader {
         let close = theme
             .icon_button("close book", TEXTS.close_book, icon!("arrow-left"), false)
             .aria_keyshortcuts("Escape")
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(ReaderEvent::Closed)));
+            .on_click(cx.listener(|reader, _, window, cx| reader.close(window, cx)));
+        let (label, picture) = match window.is_fullscreen() {
+            true => (TEXTS.leave_full_screen, icon!("minimize-2")),
+            false => (TEXTS.full_screen, icon!("maximize-2")),
+        };
+        let full_screen = theme
+            // With another id, the old label under the mouse goes away.
+            .icon_button(label, label, picture, false)
+            .aria_keyshortcuts("F11")
+            .on_click(cx.listener(|reader, _, window, cx| {
+                window.focus(&reader.focus, cx);
+                reader.toggle_full_screen(&FullScreen, window, cx);
+            }));
         let hidden = |it: Div| it.when(!is_shown, |it| it.opacity(0.0));
         // A click on a button must not turn the page below it.
         let buttons =
             || div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-        div()
+        self.cover(is_shown, div())
             .absolute()
             .top_0()
             .right_0()
@@ -227,7 +248,8 @@ impl Reader {
                             .flex()
                             .gap_1()
                             .children(panels)
-                            .child(look),
+                            .child(look)
+                            .child(full_screen),
                     )
                     // Stays in view where there is a bookmark.
                     .child(
@@ -238,8 +260,9 @@ impl Reader {
             )
     }
 
-    fn foot(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn foot(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = self.theme();
+        let is_shown = !window.is_fullscreen() || self.shows_controls(window);
         let chapter = self.chapter(self.pages.start_of(self.page));
         let back = (!self.came_from.is_empty()).then(|| {
             theme
@@ -253,9 +276,40 @@ impl Reader {
                 .child(icon(icon!("undo-2"), theme.muted).size(px(16.0)))
                 .child(TEXTS.back)
         });
-        let left = div().flex_1().min_w_0().truncate();
-        let right = div().flex_1().flex().justify_end();
-        div()
+        let stay = self.reading_place.is_some().then(|| {
+            theme
+                .button("stay", TEXTS.stay_here, false)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(|reader, _, window, cx| {
+                    window.focus(&reader.focus, cx);
+                    reader.stay(cx);
+                }))
+                .child(TEXTS.stay_here)
+        });
+        let in_chapter = self.time_left_in_chapter();
+        let in_chapter = in_chapter.map(|time| format!("{time} {}", TEXTS.in_chapter));
+        let left = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .gap_3()
+            .children(chapter.map(|it| div().min_w_0().truncate().child(it.to_owned())))
+            .children(in_chapter.map(|time| div().flex_none().child(time)));
+        let place = [self.place_text(), self.time_left()];
+        let place = place.into_iter().flatten().collect::<Vec<_>>().join(" · ");
+        let place = theme
+            .button("place", place.clone(), self.is_asking_for_page)
+            .aria_description(TEXTS.go_to_page)
+            .aria_keyshortcuts("Control+g")
+            .mr(px(-10.0))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|reader, _, window, cx| {
+                reader.ask_for_page(&GoToPage, window, cx);
+            }))
+            .child(place);
+        let right = div().flex_1().flex().justify_end().child(place);
+        self.cover(is_shown, div())
+            .when(!is_shown, |it| it.opacity(0.0))
             .absolute()
             .bottom_0()
             .right_0()
@@ -267,9 +321,36 @@ impl Reader {
             .gap_3()
             .text_xs()
             .text_color(theme.muted)
-            .child(left.children(chapter.map(str::to_owned)))
+            .child(left)
             .children(back)
-            .child(right.child(self.progress()))
+            .children(stay)
+            .child(right)
+    }
+
+    fn place_text(&self) -> Option<String> {
+        let numbers = self.page_numbers();
+        let is_text = text_of(&self.typesetter.book).is_some();
+        let numbers = numbers.filter(|_| is_text).map(|(page, count)| {
+            format!("{} {page} / {count} · {}", TEXTS.page, self.progress())
+        });
+        Some(numbers.unwrap_or_else(|| self.progress()))
+    }
+
+    fn page_menu(&self) -> Option<Div> {
+        let (_, count) = self.page_numbers().filter(|_| self.is_asking_for_page)?;
+        let field = div().w(px(72.0)).child(self.wanted_page.clone());
+        Some(
+            floating(self.theme())
+                .bottom(px(FOOT - 4.0))
+                .right(px(MARGIN - 12.0))
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .child(TEXTS.go_to_page)
+                .child(field)
+                .child(format!("/ {count}")),
+        )
     }
 
     /// The share of a text that is read, or the numbers of the pages in view.
@@ -536,14 +617,14 @@ impl Reader {
     }
 
     /// Where the lines of a text are in the window.
-    fn selected_areas(
+    pub(super) fn selected_areas(
         &self,
         range: &Range<Spot>,
         window: &Window,
     ) -> Vec<Bounds<Pixels>> {
         let mut areas = Vec::new();
         for page in self.pages_in_view() {
-            let origin = point(self.page_left(page, window), px(HEAD));
+            let origin = point(self.page_left(page, window), self.pages.style.top);
             for piece in &self.pages.pages[page] {
                 let part = part_of(range, piece.block, piece.range.clone());
                 let boxes = piece.boxes(&part).into_iter();
@@ -650,7 +731,7 @@ impl Reader {
 }
 
 /// Lies above the pages.
-fn floating(theme: Theme) -> Div {
+pub(super) fn floating(theme: Theme) -> Div {
     div()
         .absolute()
         .occlude()
@@ -671,11 +752,14 @@ impl Render for Reader {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = self.theme();
-        for field in [&self.query, &self.note] {
+        for field in [&self.query, &self.note, &self.wanted_page] {
             field.update(cx, |field, _| field.theme = Some(theme));
         }
         self.load_pictures(window, cx);
         self.load_pages(window, cx);
+        self.load_enlarged(window, cx);
+        let enlarged = self.enlarged_page(window, cx);
+        let is_reading = enlarged.is_none();
         div()
             .id("reader")
             .key_context("Reader")
@@ -687,6 +771,9 @@ impl Render for Reader {
             .on_action(cx.listener(Self::go_back))
             .on_action(cx.listener(Self::toggle_bookmark))
             .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(Self::save_enlarged))
+            .on_action(cx.listener(Self::ask_for_page))
+            .on_action(cx.listener(Self::toggle_full_screen))
             .on_action(cx.listener(|reader, _: &Find, window, cx| {
                 reader.open_panel(Some(Panel::Search), window, cx);
             }))
@@ -706,11 +793,16 @@ impl Render for Reader {
                 reader.show_whole_page(cx);
             }))
             .on_key_down(cx.listener(Self::pressed))
-            .child(self.pages(window, cx))
-            .child(self.controls(window, cx))
-            .child(self.foot(cx))
-            .children(self.panel(cx))
-            .children(self.selection_bar(window, cx).map(deferred))
-            .children(self.look_menu(cx).map(deferred))
+            .children(enlarged)
+            .when(is_reading, |it| {
+                it.child(self.pages(window, cx))
+                    .child(self.controls(window, cx))
+                    .child(self.foot(window, cx))
+                    .children(self.panel(cx))
+                    .children(self.selection_bar(window, cx).map(deferred))
+                    .children(self.look_menu(cx).map(deferred))
+                    .children(self.footnote_box(window, cx).map(deferred))
+                    .children(self.page_menu().map(deferred))
+            })
     }
 }

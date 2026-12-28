@@ -9,6 +9,14 @@ What changed for people who use Shelf for desktop.
   Markdown, for example for Obsidian.
 - **Windows**: settings and the files for Shelf for Android are also saved while another
   program, such as a virus scanner, reads them.
+- **Footnotes** open beside the place that mentions them, without leaving the page.
+- **Pictures and tables**: click one to see it in the whole window, enlarge it, copy it or
+  save it as a file.
+- **Where you are**: the page, and the time left in the chapter and the book once Shelf
+  knows how fast you read. Ctrl+G goes to any page.
+- **Looking ahead** keeps your place: after a jump, "Back" returns to it. The new place
+  counts as soon as you read a page there or choose "Stay here".
+- **Full screen** with F11: only the page, and the buttons when the mouse moves.
 
 ## 0.1.0 (2026-12-28)
 

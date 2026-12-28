@@ -79,6 +79,8 @@ pub struct Block {
     pub depth: usize,
     pub page_break: bool,
     pub(crate) ids: Vec<String>,
+    /// The ids of the elements that end with it.
+    pub(crate) ends: Vec<String>,
 }
 
 /// Where a piece of shown text is among the counted characters. Hidden text has none.
@@ -497,7 +499,11 @@ impl Builder {
             self.flush();
         }
         self.page_break |= look.breaks_after;
-        self.frames.pop();
+        let id = self.frames.pop().map(|frame| frame.names.id);
+        let id = id.filter(|id| look.is_block && !id.is_empty());
+        if let Some((id, last)) = id.zip(self.blocks.last_mut()) {
+            last.ends.push(id);
+        }
     }
 
     fn kind_of(&mut self, name: &str, parent: Kind) -> Kind {
@@ -633,6 +639,7 @@ impl Builder {
             depth: look.depth,
             page_break: take(&mut self.page_break),
             ids: take(&mut self.ids),
+            ends: Vec::new(),
         });
     }
 }

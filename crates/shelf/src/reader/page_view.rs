@@ -8,13 +8,11 @@ use super::*;
 use gpui::{ContentMask, RenderImage};
 
 const DRAWN_AT_ONCE: usize = 2;
-/// 32 MB for a page.
-const MOST_PIXELS: f32 = 8_000_000.0;
 const MOST_ZOOM: f32 = 4.0;
-const KEY_STEP: f32 = 80.0;
+pub const KEY_STEP: f32 = 80.0;
 
 pub struct PageView {
-    zoom: f32,
+    pub zoom: f32,
     /// How far enlarged pages are moved. Can be too far, see `limited`.
     offset: Point<Pixels>,
     pub grabbed: Option<Point<Pixels>>,
@@ -62,7 +60,7 @@ fn drawn(book: &Book, page: usize, area: Size<f32>) -> Result<Arc<RenderImage>> 
     let (width, height) = pages.size(page)?;
     let scale = (area.width / width)
         .min(area.height / height)
-        .min((MOST_PIXELS / (width * height)).sqrt());
+        .min((covers::MOST_PIXELS / (width * height)).sqrt());
     let picture = pages.render(page, (width * scale).max(1.0) as u32)?;
     Ok(covers::rendered(picture.into()))
 }
@@ -131,16 +129,22 @@ impl Reader {
 
     /// The part of the window for pages.
     pub(super) fn view(&self, window: &Window) -> Bounds<Pixels> {
-        let Size { width, height } = window.viewport_size();
+        if self.enlarged.is_some() {
+            return Self::enlarged_view(window);
+        }
+        let PageStyle { page, top, .. } = self.pages.style;
         let left = self.panel_width();
-        let size = size(width - left, height - px(HEAD + FOOT));
-        Bounds::new(point(left, px(HEAD)), size)
+        let size = size(window.viewport_size().width - left, page.height);
+        Bounds::new(point(left, top), size)
     }
 
     /// Where a page is while it is not moved.
     fn resting_area(&self, page: usize, window: &Window) -> Bounds<Pixels> {
         let PageStyle {
-            page: free, shape, ..
+            page: free,
+            top,
+            shape,
+            ..
         } = self.pages.style;
         let picture = match self.page_view.pictures.get(&page) {
             Some((_, Picture::Ready(picture))) => Some(picture.size(0)),
@@ -162,7 +166,7 @@ impl Reader {
         };
         let origin = point(
             self.page_left(page, window) + (free.width - fitting.width) * share,
-            px(HEAD) + (free.height - fitting.height) / 2.0,
+            top + (free.height - fitting.height) / 2.0,
         );
 
         let (zoom, middle) = (self.page_view.zoom, self.view(window).center());
@@ -180,7 +184,11 @@ impl Reader {
         let view = self.view(window);
         let areas = self.pages_in_view();
         let areas = areas.map(|page| self.resting_area(page, window));
-        let Some(all) = areas.reduce(|one, other| one.union(&other)) else {
+        let all = match self.enlarged {
+            Some(_) => self.enlarged_area(window),
+            None => areas.reduce(|one, other| one.union(&other)),
+        };
+        let Some(all) = all else {
             return offset;
         };
         let limit = |offset: Pixels, least: Pixels, most: Pixels| match least < most {
@@ -201,9 +209,12 @@ impl Reader {
         )
     }
 
+    pub(super) fn offset(&self, window: &Window) -> Point<Pixels> {
+        self.limited(self.page_view.offset, window)
+    }
+
     fn page_area(&self, page: usize, window: &Window) -> Bounds<Pixels> {
-        let offset = self.limited(self.page_view.offset, window);
-        self.resting_area(page, window) + offset
+        self.resting_area(page, window) + self.offset(window)
     }
 
     pub(super) fn draw_page(&self, page: usize, window: &mut Window) {
@@ -255,13 +266,24 @@ impl Reader {
         cx: &mut Context<Self>,
     ) {
         let from_middle = at - self.view(window).center();
-        let offset = self.limited(self.page_view.offset, window);
+        let offset = self.offset(window);
         let zoom = (self.page_view.zoom * factor).clamp(1.0, MOST_ZOOM);
         let factor = zoom / self.page_view.zoom;
         self.page_view.zoom = zoom;
         let offset = from_middle - (from_middle - offset) * factor;
         self.page_view.offset = self.limited(offset, window);
         cx.notify();
+    }
+
+    pub(super) fn zoom_by_wheel(
+        &mut self,
+        event: &ScrollEvent,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let delta = event.delta.pixel_delta(px(20.0), window.viewport_size());
+        let factor = (f32::from(delta.y) / WHEEL_PER_ZOOM).exp();
+        self.zoom(factor, event.position, window, cx);
     }
 
     pub(super) fn show_whole_page(&mut self, cx: &mut Context<Self>) {
@@ -279,7 +301,7 @@ impl Reader {
         if !self.page_view.is_enlarged() {
             return false;
         }
-        let before = self.limited(self.page_view.offset, window);
+        let before = self.offset(window);
         self.page_view.offset = self.limited(before + distance, window);
         cx.notify();
         self.page_view.offset != before
@@ -303,7 +325,7 @@ impl Reader {
     pub(super) fn drag(
         &mut self,
         event: &MouseMoveEvent,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if !event.dragging() {

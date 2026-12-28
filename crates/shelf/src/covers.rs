@@ -6,7 +6,8 @@ use anyhow::{Context, Result, ensure};
 use gpui::{DevicePixels, RenderImage, Size, SvgRenderer, SvgSize, size};
 use heifer::{Options, image_crate::HeifDecoder};
 use image::{
-    DynamicImage, Frame, ImageReader, codecs::jpeg::JpegEncoder, imageops::FilterType,
+    DynamicImage, Frame, ImageFormat, ImageReader, RgbaImage, codecs::jpeg::JpegEncoder,
+    imageops::FilterType,
 };
 use library::{Catalogue, Library};
 use std::{
@@ -23,6 +24,10 @@ pub const RATIO: f32 = 1.5;
 /// Enough for a screen that shows two pixels for one.
 const KEPT_WIDTH: u32 = 336;
 const MAX_PIXELS: u64 = 50_000_000;
+/// Of what is drawn at once, which are 32 MB.
+pub const MOST_PIXELS: f32 = 8_000_000.0;
+/// What every graphics card can draw.
+const LONGEST_SIDE: f32 = 8192.0;
 
 /// Finds covers and keeps small versions of them on disk.
 pub struct Covers {
@@ -113,11 +118,13 @@ impl Covers {
 
 pub fn rendered(picture: DynamicImage) -> Arc<RenderImage> {
     let mut pixels = picture.into_rgba8();
-    for pixel in pixels.pixels_mut() {
-        // GPUI wants blue first.
-        pixel.0.swap(0, 2);
-    }
+    swap_red_and_blue(&mut pixels);
     Arc::new(RenderImage::new([Frame::new(pixels)]))
+}
+
+/// GPUI wants blue first.
+fn swap_red_and_blue(pixels: &mut RgbaImage) {
+    pixels.pixels_mut().for_each(|pixel| pixel.0.swap(0, 2));
 }
 
 /// How large a picture in a book is.
@@ -153,6 +160,37 @@ pub fn picture(
         height,
         FilterType::Triangle,
     )))
+}
+
+/// The same shape, but not more than can be drawn.
+pub fn limited(size: Size<f32>) -> Size<DevicePixels> {
+    let scale = (MOST_PIXELS / (size.width * size.height)).sqrt();
+    let scale = scale.min(LONGEST_SIDE / size.width.max(size.height));
+    size.map(|side| DevicePixels((side * scale.min(1.0)).round().max(1.0) as i32))
+}
+
+pub fn png(bytes: &[u8], svg: &SvgRenderer) -> Result<Vec<u8>> {
+    let picture = picture(bytes, limited(natural_size(bytes, svg)?), svg)?;
+    let size = picture.size(0).map(|side| i32::from(side) as u32);
+    let pixels = picture.as_bytes(0).context("no picture")?.to_vec();
+    let mut pixels =
+        RgbaImage::from_raw(size.width, size.height, pixels).context("wrong size")?;
+    swap_red_and_blue(&mut pixels);
+    let mut file = Cursor::new(Vec::new());
+    pixels.write_to(&mut file, ImageFormat::Png)?;
+    Ok(file.into_inner())
+}
+
+/// The ending of a file with this picture.
+pub fn ending(bytes: &[u8]) -> Result<&'static str> {
+    if is_svg(bytes) {
+        return Ok("svg");
+    }
+    if is_heif(bytes) {
+        return Ok("avif");
+    }
+    let format = image::guess_format(bytes)?;
+    Ok(format.extensions_str().first().context("no ending")?)
 }
 
 fn is_svg(bytes: &[u8]) -> bool {

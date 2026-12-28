@@ -3,7 +3,9 @@
 
 //! An open book: its pages, table of contents, highlights and bookmarks.
 
+mod enlarged;
 mod page_view;
+mod progress;
 mod view;
 
 use crate::{
@@ -19,22 +21,25 @@ use crate::{
     theme::{Colors, SERIF, Theme, icon, shadow},
 };
 use anyhow::{Context as _, Result};
+use enlarged::{Enlarged, Footnote};
 use formats::{Block, Book, PagePosition, Place, Position, Section, Style, Text};
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, ClipboardKind, Context, CursorStyle, Div,
     Entity, EventEmitter, FocusHandle, Hsla, KeyBinding, KeyDownEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Role, ScrollEvent,
-    SharedString, Size, Stateful, Subscription, Task, TextAlign, Window, actions, canvas,
-    deferred, div, fill, point, prelude::*, px, rgb, size, uniform_list,
+    ScrollHandle, SharedString, Size, Stateful, Subscription, Task, TextAlign, Window,
+    actions, canvas, deferred, div, fill, point, prelude::*, px, rgb, size, uniform_list,
 };
 use jiff::Timestamp;
 use library::{Change, Library, new_item};
 use page_view::PageView;
+use progress::Pace;
 use regex::{Regex, RegexBuilder};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::{
     collections::HashMap, fs, ops::Range, path::PathBuf, sync::Arc, time::Duration,
+    time::Instant,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -69,7 +74,8 @@ pub const MARK_COLORS: [(&str, u32); 4] = [
 actions!(
     reader,
     [
-        Contents, Marks, Bookmark, Larger, Smaller, WholePage, GoBack, CopyText
+        Contents, Marks, Bookmark, Larger, Smaller, WholePage, GoBack, CopyText, Save,
+        GoToPage, FullScreen
     ]
 );
 
@@ -83,7 +89,11 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(secondary!("="), Larger, within),
         KeyBinding::new(secondary!("-"), Smaller, within),
         KeyBinding::new(secondary!("0"), WholePage, within),
-        KeyBinding::new(secondary!("c"), CopyText, Some("Pages")),
+        KeyBinding::new(secondary!("c"), CopyText, within),
+        KeyBinding::new(secondary!("s"), Save, within),
+        KeyBinding::new(secondary!("g"), GoToPage, within),
+        KeyBinding::new("f11", FullScreen, within),
+        KeyBinding::new("ctrl-cmd-f", FullScreen, within),
         KeyBinding::new("alt-left", GoBack, within),
         KeyBinding::new("backspace", GoBack, Some("Pages")),
     ]);
@@ -169,6 +179,15 @@ pub struct Reader {
     /// Stays the same if only the pages get another size.
     place: Place,
     came_from: Vec<Place>,
+    /// Where the user reads while looking at another place. Only this one is saved.
+    reading_place: Option<Place>,
+    /// Since when the pages are in view.
+    shown_at: Instant,
+    pace: Pace,
+    /// How many come before each section, and at the end all. Empty until counted.
+    letters: Vec<usize>,
+    is_asking_for_page: bool,
+    wanted_page: Entity<Field>,
     turned: u32,
     is_saved: bool,
     chapters: Vec<Option<usize>>,
@@ -187,9 +206,16 @@ pub struct Reader {
     found: Vec<Found>,
     note: Entity<Field>,
     pictures: HashMap<String, (Size<Pixels>, Picture)>,
-    /// Only used for PDFs and comics.
+    /// Used for PDFs, comics and what is enlarged.
     page_view: PageView,
+    enlarged: Option<Enlarged>,
+    footnote: Option<Footnote>,
+    /// That of the enlarged table or the note.
+    scroll: ScrollHandle,
     pub focus: FocusHandle,
+    /// The focus of what lies above the pages.
+    above: FocusHandle,
+    has_filled_screen: bool,
     are_controls_shown: bool,
     scrolled: f32,
     loading: Task<()>,
@@ -199,6 +225,8 @@ pub struct Reader {
     marking: Task<()>,
     searching: Task<()>,
     hiding: Task<()>,
+    counting: Task<()>,
+    noting: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -356,6 +384,7 @@ impl PageStyle {
             look,
             theme,
             page: size(px(free.min(widest).floor()), px(height)),
+            top: px(HEAD),
             columns: if is_double { 2 } else { 1 },
             gutter: px(gutter),
             shape,
@@ -594,6 +623,10 @@ impl Reader {
             let role = Role::MultilineTextInput;
             Field::new(TEXTS.note, TEXTS.add_note, role, window, cx)
         });
+        let wanted_page = cx.new(|cx| {
+            let label = TEXTS.go_to_page;
+            Field::new(label, "", Role::TextInput, window, cx)
+        });
         let subscriptions = vec![
             cx.observe_window_bounds(window, Self::restyle),
             cx.observe_window_appearance(window, Self::restyle),
@@ -606,6 +639,13 @@ impl Reader {
             cx.subscribe(&note, |reader, _, event, cx| {
                 if matches!(event, FieldEvent::Done) {
                     reader.save_note(cx);
+                }
+            }),
+            cx.subscribe_in(&wanted_page, window, |reader, field, event, window, cx| {
+                let is_done = matches!(event, FieldEvent::Done);
+                // Else the user clicked elsewhere.
+                if is_done && field.read(cx).focus.is_focused(window) {
+                    reader.go_to_wanted_page(window, cx);
                 }
             }),
         ];
@@ -627,7 +667,13 @@ impl Reader {
             next: None,
             previous: None,
             place,
+            reading_place: came_from.first().copied(),
             came_from,
+            shown_at: Instant::now(),
+            pace: Pace::default(),
+            letters: Vec::new(),
+            is_asking_for_page: false,
+            wanted_page,
             turned: 0,
             is_saved: true,
             chapters,
@@ -644,7 +690,12 @@ impl Reader {
             note,
             pictures: HashMap::new(),
             page_view: PageView::default(),
+            enlarged: None,
+            footnote: None,
+            scroll: ScrollHandle::new(),
             focus: cx.focus_handle().tab_stop(true),
+            above: cx.focus_handle(),
+            has_filled_screen: false,
             are_controls_shown: true,
             scrolled: 0.0,
             loading: Task::ready(()),
@@ -654,11 +705,14 @@ impl Reader {
             marking: Task::ready(()),
             searching: Task::ready(()),
             hiding: Task::ready(()),
+            counting: Task::ready(()),
+            noting: Task::ready(()),
             _subscriptions: subscriptions,
         };
         window.focus(&reader.focus, cx);
         reader.prepare(cx);
         reader.load_marks(cx);
+        reader.count_letters(cx);
         reader.show_controls(cx);
         // The window can have another size since the book was asked for.
         reader.restyle(window, cx);
@@ -675,7 +729,15 @@ impl Reader {
         area.width -= self.panel_width();
         let look = self.typesetter.style.look;
         let theme = look.colors.map_or(Theme::of(window, cx), Colors::theme);
-        let style = PageStyle::new(area, look, theme, self.typesetter.style.shape);
+        let shape = self.typesetter.style.shape;
+        let is_whole = window.is_fullscreen() && shape.is_some();
+        if is_whole {
+            area.height += px(HEAD + FOOT);
+        }
+        let mut style = PageStyle::new(area, look, theme, shape);
+        if is_whole {
+            style.top = px(0.0);
+        }
         if style != self.typesetter.style {
             self.typesetter.style = style;
             self.lay_out_again(cx);
@@ -694,7 +756,7 @@ impl Reader {
     }
 
     fn enlarge(&mut self, is_larger: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if text_of(&self.typesetter.book).is_none() {
+        if text_of(&self.typesetter.book).is_none() || self.enlarged.is_some() {
             let middle = self.view(window).center();
             let step = if is_larger { 1 } else { -1 };
             return self.zoom(ZOOM_STEP.powi(step), middle, window, cx);
@@ -727,7 +789,10 @@ impl Reader {
                         return;
                     };
                     if is_jump {
+                        reader.save(cx);
+                        reader.close_above(cx);
                         reader.came_from.push(reader.place);
+                        reader.reading_place.get_or_insert(reader.place);
                     }
                     reader.show(place, pages, cx);
                 })
@@ -763,16 +828,49 @@ impl Reader {
         self.page = pages.first_of(page);
         self.pages = Arc::new(pages);
         (self.next, self.previous) = (None, None);
+        self.shown_at = Instant::now();
         self.prepare(cx);
         cx.notify();
     }
 
-    fn go_back(&mut self, _: &GoBack, _: &mut Window, cx: &mut Context<Self>) {
+    fn go_back(&mut self, _: &GoBack, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_above(cx) {
+            window.focus(&self.focus, cx);
+        }
         if let Some(place) = self.came_from.pop() {
+            if self.came_from.is_empty() {
+                self.reading_place = None;
+            }
             self.load(cx, false, move |typesetter| {
                 Some((place, typesetter.next(place.section)?))
             });
         }
+    }
+
+    /// Reads on here instead of going back.
+    fn stay(&mut self, cx: &mut Context<Self>) {
+        self.reading_place = None;
+        self.came_from.clear();
+        self.changed(cx);
+        cx.notify();
+    }
+
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.has_filled_screen && window.is_fullscreen() {
+            window.toggle_fullscreen();
+        }
+        cx.emit(ReaderEvent::Closed);
+    }
+
+    fn toggle_full_screen(
+        &mut self,
+        _: &FullScreen,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.has_filled_screen = !window.is_fullscreen();
+        window.toggle_fullscreen();
+        cx.notify();
     }
 
     /// Lays out the sections beside the open one, so turning the page never waits.
@@ -821,6 +919,7 @@ impl Reader {
         self.close_selection(cx);
         let view = self.pages_in_view();
         let number = self.pages.section.number;
+        let counts = is_forward && self.leave_pages();
         if is_forward && view.end < self.pages.pages.len() {
             self.page = view.end;
         } else if !is_forward && view.start > 0 {
@@ -848,7 +947,7 @@ impl Reader {
             self.prepare(cx);
         }
 
-        if is_forward {
+        if counts {
             self.turned += view.len() as u32;
         }
         self.show_edge(is_forward);
@@ -857,6 +956,8 @@ impl Reader {
 
     fn turned_to(&mut self, page: usize, cx: &mut Context<Self>) {
         self.hit = None;
+        self.shown_at = Instant::now();
+        self.close_above(cx);
         self.page = self.pages.first_of(page);
         self.place = self.pages.place(self.page);
         if self.pages.style != self.typesetter.style {
@@ -876,16 +977,22 @@ impl Reader {
 
     /// Records the position and the pages turned since the last time.
     pub fn save(&mut self, cx: &mut Context<Self>) {
-        if std::mem::replace(&mut self.is_saved, true) {
+        if self.reading_place.is_some() || std::mem::replace(&mut self.is_saved, true) {
             return;
         }
         let (item, place) = (self.item.clone(), self.place);
         let turned = std::mem::take(&mut self.turned);
         let book = self.typesetter.book.clone();
+        let is_text = text_of(&book).is_some();
+        let pace = is_text.then(|| (self.pace_file(), self.pace));
         let save = move |library: &mut Library| {
             let section = section_of(&book, place.section)?;
             let position = position(&book, &section, (place.block, place.byte));
-            library.read_to(&item, position, turned)
+            library.read_to(&item, position, turned)?;
+            if let Some((file, pace)) = pace {
+                fs::write(file, json!(pace).to_string())?;
+            }
+            Ok(())
         };
         self.ask(cx, save, |_, (), _| ());
     }
@@ -894,6 +1001,7 @@ impl Reader {
     pub fn finish(&mut self, cx: &mut Context<Self>) {
         self.save_note(cx);
         self.save(cx);
+        self.close_above(cx);
         let pictures = self.pictures.drain().map(|(_, (_, picture))| picture);
         for picture in pictures.chain(self.page_view.take_pictures()) {
             if let Picture::Ready(picture) = picture {
@@ -1158,6 +1266,7 @@ impl Reader {
     }
 
     fn copy(&mut self, _: &CopyText, _: &mut Window, cx: &mut Context<Self>) {
+        self.copy_enlarged(cx);
         if let Some(selection) = &self.selection {
             let text = self.pages.text(&selection.range()).replace('\u{ad}', "");
             let item = ClipboardItem::new_string(text);
@@ -1242,7 +1351,7 @@ impl Reader {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if panel.is_some_and(|panel| !self.has(panel)) {
+        if self.enlarged.is_some() || panel.is_some_and(|panel| !self.has(panel)) {
             return;
         }
         self.is_look_open = false;
@@ -1265,14 +1374,17 @@ impl Reader {
     }
 
     fn leave(&mut self, _: &Leave, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_look_open {
-            self.is_look_open = false;
+        if self.close_above(cx) {
+        } else if self.is_look_open || self.is_asking_for_page {
+            (self.is_look_open, self.is_asking_for_page) = (false, false);
         } else if self.selection.is_some() {
             self.close_selection(cx);
         } else if self.panel.is_some() {
             self.open_panel(None, window, cx);
+        } else if self.has_filled_screen && window.is_fullscreen() {
+            window.toggle_fullscreen();
         } else {
-            cx.emit(ReaderEvent::Closed);
+            self.close(window, cx);
         }
         window.focus(&self.focus, cx);
         cx.notify();
@@ -1299,11 +1411,14 @@ impl Reader {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let modifiers = event.keystroke.modifiers;
+        let key = event.keystroke.key.as_str();
+        if self.move_above(key, window, cx) {
+            return cx.stop_propagation();
+        }
         if !self.focus.is_focused(window) {
             return;
         }
-        let modifiers = event.keystroke.modifiers;
-        let key = event.keystroke.key.as_str();
         let is_arrow = ["left", "right", "up", "down"].contains(&key);
         cx.stop_propagation();
         if is_arrow && (modifiers.shift || modifiers.control) {
@@ -1321,7 +1436,7 @@ impl Reader {
             "up" | "pageup" => self.turn(false, cx),
             "home" => self.turned_to(0, cx),
             "end" => self.turned_to(self.pages.pages.len() - 1, cx),
-            "enter" => self.use_selection(cx),
+            "enter" => self.use_selection(window, cx),
             "delete" => {
                 let mark = self.selection.as_ref().and_then(|it| it.mark.clone());
                 if let Some(mark) = mark {
@@ -1333,14 +1448,15 @@ impl Reader {
     }
 
     /// Follows a link that was selected by keyboard, else highlights the text.
-    fn use_selection(&mut self, cx: &mut Context<Self>) {
+    fn use_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(selection) = &self.selection else {
             return;
         };
-        match self.pages.link_at(selection.cursor.start) {
+        let start = selection.cursor.start;
+        match self.pages.link_at(start) {
             Some(target) => {
                 self.close_selection(cx);
-                self.follow(target, cx);
+                self.open_link(start, target, window, cx);
             }
             None => self.highlight(0, cx),
         }
@@ -1394,7 +1510,7 @@ impl Reader {
         let page = self
             .pages_in_view()
             .min_by(|one, other| distance(one).total_cmp(&distance(other)))?;
-        let at = at - point(self.page_left(page, window), px(HEAD));
+        let at = at - point(self.page_left(page, window), self.pages.style.top);
         let spot = self.pages.spot_at(page, at)?;
         let mut pieces = self.pages.pages[page].iter();
         Some((spot, pieces.any(|piece| piece.bounds.contains(&at))))
@@ -1407,12 +1523,12 @@ impl Reader {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus, cx);
-        self.is_look_open = false;
-        let had_selection = self.selection.is_some();
+        let had_menu = self.is_look_open || self.is_asking_for_page;
+        (self.is_look_open, self.is_asking_for_page) = (false, false);
+        let was_open = self.close_above(cx) || had_menu || self.selection.is_some();
         self.close_selection(cx);
         // A click that closes something does nothing else.
-        self.pressed =
-            (!had_selection || event.click_count == 2).then_some(event.position);
+        self.pressed = (!was_open || event.click_count == 2).then_some(event.position);
         let spot = self
             .spot_at(event.position, window)
             .filter(|(_, is_on)| *is_on);
@@ -1482,7 +1598,7 @@ impl Reader {
             .filter(|(_, is_on)| *is_on);
         if let Some((spot, _)) = spot {
             if let Some(target) = self.pages.link_at(spot) {
-                return self.follow(target, cx);
+                return self.open_link(spot, target, window, cx);
             }
             let mark = self
                 .marks_in_view()
@@ -1512,11 +1628,13 @@ impl Reader {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let delta = event.delta.pixel_delta(px(20.0), window.viewport_size());
         if text_of(&self.typesetter.book).is_none() && event.modifiers.secondary(cx) {
-            let factor = (f32::from(delta.y) / WHEEL_PER_ZOOM).exp();
-            return self.zoom(factor, event.position, window, cx);
+            return self.zoom_by_wheel(event, window, cx);
         }
+        if self.close_above(cx) {
+            window.focus(&self.focus, cx);
+        }
+        let delta = event.delta.pixel_delta(px(20.0), window.viewport_size());
         if self.move_by(delta, window, cx) {
             return;
         }
@@ -1650,7 +1768,7 @@ mod tests {
         open_file("story.txt", &story, position, marks, cx)
     }
 
-    fn open_file(
+    pub fn open_file(
         name: &str,
         bytes: &[u8],
         position: Value,
@@ -1701,7 +1819,7 @@ mod tests {
     }
 
     #[track_caller]
-    fn wait(
+    pub fn wait(
         reader: &Entity<Reader>,
         cx: &mut VisualTestContext,
         is_done: impl Fn(&Reader) -> bool,
@@ -1789,6 +1907,70 @@ mod tests {
     }
 
     #[gpui::test]
+    fn looks_ahead_without_losing_the_place(cx: &mut TestAppContext) {
+        let (folder, reader, mut cx) = open_file(
+            "a.pdf",
+            &pdf(20),
+            json!({ "page": 4, "pages": 20 }),
+            &[],
+            cx,
+        );
+        let cx = &mut cx;
+        cx.update(|_, cx| crate::field::bind_keys(cx));
+        wait(&reader, cx, |reader| reader.page_numbers() == Some((5, 20)));
+        cx.simulate_keystrokes(secondary!("g"));
+        cx.run_until_parked_with_frame();
+        cx.simulate_input("15");
+        cx.simulate_keystrokes("enter");
+        wait(&reader, cx, |reader| reader.pages_in_view().contains(&14));
+        cx.simulate_keystrokes("right");
+        reader.update(cx, |reader, cx| reader.save(cx));
+
+        let library = Folders::inside(folder.path()).open().unwrap();
+        let item = reader.read_with(cx, |reader, _| reader.item.clone());
+        let page = || library.store.item(&item).unwrap()["position"]["page"].clone();
+        let wait_for_page = |wanted: i64| {
+            let start = Instant::now();
+            while page() != json!(wanted) {
+                assert!(start.elapsed() < Duration::from_secs(9), "never saved");
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(page(), json!(4));
+        cx.simulate_keystrokes("alt-left");
+        wait(&reader, cx, |reader| reader.pages_in_view().contains(&4));
+        assert!(reader.read_with(cx, |reader, _| reader.reading_place.is_none()));
+
+        reader.update(cx, |reader, cx| {
+            reader.jump(cx, |_| {
+                Some(Place {
+                    block: 9,
+                    ..Place::default()
+                })
+            });
+        });
+        wait(&reader, cx, |reader| reader.pages_in_view().contains(&9));
+        reader.update(cx, |reader, cx| {
+            reader.stay(cx);
+            reader.save(cx);
+        });
+        wait_for_page(9);
+    }
+
+    #[gpui::test]
+    fn fills_the_screen_until_escape(cx: &mut TestAppContext) {
+        let (_folder, reader, mut cx) = open_file("a.pdf", &pdf(9), Value::Null, &[], cx);
+        let cx = &mut cx;
+        cx.simulate_keystrokes("f11");
+        wait(&reader, cx, |reader| reader.pages.style.top == px(0.0));
+        assert!(cx.update(|window, _| window.is_fullscreen()));
+        cx.simulate_keystrokes("escape");
+        wait(&reader, cx, |reader| reader.pages.style.top == px(HEAD));
+        assert!(!cx.update(|window, _| window.is_fullscreen()));
+    }
+
+    #[gpui::test]
     fn removes_a_bookmark_and_brings_it_back(cx: &mut TestAppContext) {
         let position = json!({ "offset": 0, "quote": "", "part": 0.3 });
         let (_folder, reader, mut cx) = open(position, &[], cx);
@@ -1839,6 +2021,17 @@ mod tests {
         file.into()
     }
 
+    pub fn archive(files: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, bytes) in files {
+            archive
+                .start_file(*name, SimpleFileOptions::default())
+                .unwrap();
+            archive.write_all(bytes).unwrap();
+        }
+        archive.finish().unwrap().into_inner()
+    }
+
     /// A comic from right to left whose third page is broken.
     fn comic() -> Vec<u8> {
         let mut picture = Cursor::new(Vec::new());
@@ -1855,14 +2048,7 @@ mod tests {
             ("4.png", &picture),
             ("5.png", &picture),
         ];
-        let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
-        for (name, bytes) in files {
-            archive
-                .start_file(name, SimpleFileOptions::default())
-                .unwrap();
-            archive.write_all(bytes).unwrap();
-        }
-        archive.finish().unwrap().into_inner()
+        archive(&files)
     }
 
     /// Whether the pages in view and those beside them are drawn, and no others.

@@ -123,6 +123,8 @@ pub struct PageStyle {
     pub look: Look,
     pub theme: Theme,
     pub page: Size<Pixels>,
+    /// The space above it in the window.
+    pub top: Pixels,
     /// How many pages are beside each other.
     pub columns: usize,
     pub gutter: Pixels,
@@ -204,6 +206,25 @@ impl Typesetter {
             section,
             pages,
             style: self.style,
+        })
+    }
+
+    /// Lays out blocks on a single page, which is as high as they need.
+    pub fn sheet(&self, blocks: Vec<Block>, width: Pixels) -> Option<Pages> {
+        let mut typesetter = self.clone();
+        typesetter.style.page = size(width, px(1e6));
+        let mut section = Section::default();
+        section.blocks = blocks;
+        section
+            .blocks
+            .iter_mut()
+            .for_each(|it| it.page_break = false);
+        let mut pages = Setting::new(&typesetter).pages(&section);
+        pages.truncate(1);
+        (!pages.is_empty()).then_some(Pages {
+            section,
+            pages,
+            style: typesetter.style,
         })
     }
 
@@ -916,6 +937,15 @@ impl Pages {
         starts.min().unwrap_or_default()
     }
 
+    /// From the first letter of pages to the one after them.
+    pub fn spots(&self, pages: &Range<usize>) -> Range<Spot> {
+        let end = match pages.end < self.pages.len() {
+            true => self.start_of(pages.end),
+            false => (usize::MAX, 0),
+        };
+        self.start_of(pages.start)..end
+    }
+
     /// The page that shows a place.
     pub fn page_of(&self, spot: Spot) -> usize {
         let mut pages = 1..self.pages.len();
@@ -959,6 +989,7 @@ mod tests {
                 look: Look::default(),
                 theme: Colors::Light.theme(),
                 page: size(px(width), px(200.0)),
+                top: px(0.0),
                 columns: 1,
                 gutter: px(0.0),
                 shape: None,
