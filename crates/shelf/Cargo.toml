@@ -2,7 +2,7 @@
 name = "shelf"
 version.workspace = true
 edition.workspace = true
-description = "Book app for Windows, Linux and macOS"
+description = "Read and manage your books"
 repository.workspace = true
 license.workspace = true
 publish = false

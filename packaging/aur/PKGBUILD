@@ -5,7 +5,7 @@
 pkgname=shelf-books-bin
 pkgver=@VERSION@
 pkgrel=1
-pkgdesc='Keep a library of your books'
+pkgdesc='Read and manage your books: ebooks, PDFs and comics, with catalogue and sync'
 arch=(x86_64 aarch64)
 url='https://github.com/shelf-books/desktop'
 license=(MIT)

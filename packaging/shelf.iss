@@ -8,7 +8,10 @@ AppVersion={#Version}
 AppPublisher=The Shelf contributors
 AppPublisherURL=https://shlf.bid
 AppSupportURL=https://github.com/shelf-books/desktop/issues
+AppUpdatesURL=https://github.com/shelf-books/desktop/releases
+AppComments=Read and manage your books
 VersionInfoVersion={#Version}
+VersionInfoDescription=Shelf Setup
 SourceDir=..
 OutputDir=dist
 OutputBaseFilename=shelf-books-{#Version}-windows-x64-setup
@@ -33,7 +36,7 @@ Name: de; MessagesFile: compiler:Languages\German.isl
 Source: stage\*; DestDir: {app}
 
 [Icons]
-Name: {autoprograms}\Shelf; Filename: {app}\shelf-books.exe
+Name: {autoprograms}\Shelf; Filename: {app}\shelf-books.exe; Comment: Read and manage your books
 
 [Registry]
 Root: HKA; Subkey: Software\Classes\Shelf.Book; ValueType: string; ValueData: Shelf; Flags: uninsdeletekey

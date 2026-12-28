@@ -5,15 +5,31 @@ name: shelf-books
 version: ${VERSION}
 arch: ${GOARCH}
 maintainer: The Shelf contributors <shelf-books@users.noreply.github.com>
-description: Keep a library of your books
+description: |
+  Read and manage your books
+  Shelf keeps all your books in one place, opens them, and helps you find the
+  next one. It stays fast with a hundred thousand books and needs no account.
+  There are no ads and no tracking.
+
+  - Reads EPUB, FB2, MOBI, AZW3, DOCX, HTML, text, PDF and CBZ
+  - Highlights with notes, bookmarks, and pages the way you like them
+  - Shelves, lists, series, tags and ratings, and changes to many books at once
+  - Searches saved as lists that fill themselves
+  - Millions of books of shlf.bid to search, also offline once downloaded
+  - Suggestions that say why, chosen on your computer
+  - Encrypted sync between paired devices
+  - Import from Calibre, Goodreads and StoryGraph
 homepage: https://shlf.bid
 license: MIT
-section: misc
+section: text
 
 contents:
   - src: stage/
     dst: /usr
     type: tree
+
+rpm:
+  summary: Read and manage your books
 
 overrides:
   deb:

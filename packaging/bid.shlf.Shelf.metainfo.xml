@@ -4,14 +4,44 @@
 <component type="desktop-application">
   <id>bid.shlf.Shelf</id>
   <name>Shelf</name>
-  <summary>Keep a library of your books</summary>
+  <summary>Read and manage your books</summary>
+  <summary xml:lang="de">Lies und verwalte deine Bücher</summary>
   <metadata_license>MIT</metadata_license>
   <project_license>MIT</project_license>
   <developer id="bid.shlf"><name>The Shelf contributors</name></developer>
   <description>
     <p>
-      A fast, native book app. Add books by dropping files, search while typing, and sort them
-      by shelves, lists and ratings. No account, no ads, no tracking.
+      Shelf keeps all your books in one place, opens them, and helps you find the next one. It
+      stays fast with a hundred thousand books and needs no account. There are no ads and no
+      tracking.
+    </p>
+    <p xml:lang="de">
+      Shelf hält alle deine Bücher an einem Ort, öffnet sie und hilft dir, das nächste zu
+      finden. Es bleibt auch mit hunderttausend Büchern schnell und braucht kein Konto. Es gibt keine Werbung und kein Tracking.
+    </p>
+    <ul>
+      <li>Read EPUB, FB2, MOBI, AZW3, DOCX, HTML, text, PDF and CBZ, with highlights, notes and bookmarks</li>
+      <li xml:lang="de">Lies EPUB, FB2, MOBI, AZW3, DOCX, HTML, Text, PDF und CBZ, mit Markierungen, Notizen und Lesezeichen</li>
+      <li>Sort by shelves, lists, series, tags and ratings, and change many books at once</li>
+      <li xml:lang="de">Ordne nach Regalen, Listen, Reihen, Schlagwörtern und Bewertungen und ändere viele Bücher auf einmal</li>
+      <li>Save a search as a list that fills itself</li>
+      <li xml:lang="de">Speichere eine Suche als Liste, die sich selbst füllt</li>
+      <li>Search millions of books on shlf.bid, or download the catalogue and search it offline</li>
+      <li xml:lang="de">Durchsuche Millionen Bücher auf shlf.bid, oder lade den Katalog herunter und suche ohne Internet</li>
+      <li>Get suggestions that say why, chosen on your computer</li>
+      <li xml:lang="de">Bekomme Vorschläge mit Begründung, ausgewählt auf deinem Computer</li>
+      <li>Keep books, notes and reading progress the same on paired devices, always encrypted</li>
+      <li xml:lang="de">Halte Bücher, Notizen und Lesefortschritt auf gekoppelten Geräten gleich, immer verschlüsselt</li>
+      <li>Bring your library along from Calibre, Goodreads or StoryGraph</li>
+      <li xml:lang="de">Bring deine Bibliothek aus Calibre, Goodreads oder StoryGraph mit</li>
+    </ul>
+    <p>
+      Shelf looks up books and covers on shlf.bid. A switch in the settings turns that off.
+      Copy-protected books cannot be opened.
+    </p>
+    <p xml:lang="de">
+      Shelf sucht Bücher und Umschläge auf shlf.bid. Ein Schalter in den Einstellungen stellt das
+      ab. Kopiergeschützte Bücher lassen sich nicht öffnen.
     </p>
   </description>
   <provides>
@@ -25,16 +55,96 @@
     <mediatype>application/vnd.comicbook+zip</mediatype>
   </provides>
   <launchable type="desktop-id">bid.shlf.Shelf.desktop</launchable>
+  <categories>
+    <category>Office</category>
+    <category>Viewer</category>
+  </categories>
+  <keywords>
+    <keyword>books</keyword>
+    <keyword>ebook</keyword>
+    <keyword>reader</keyword>
+    <keyword>library</keyword>
+    <keyword>epub</keyword>
+    <keyword>mobi</keyword>
+    <keyword>pdf</keyword>
+    <keyword>comic</keyword>
+    <keyword>calibre</keyword>
+    <keyword>goodreads</keyword>
+    <keyword xml:lang="de">Bücher</keyword>
+    <keyword xml:lang="de">Lesen</keyword>
+    <keyword xml:lang="de">Bibliothek</keyword>
+  </keywords>
   <url type="homepage">https://shlf.bid</url>
   <url type="bugtracker">https://github.com/shelf-books/desktop/issues</url>
+  <url type="help">https://github.com/shelf-books/desktop/discussions</url>
   <url type="vcs-browser">https://github.com/shelf-books/desktop</url>
+  <url type="contribute">https://github.com/shelf-books/desktop/blob/main/.github/CONTRIBUTING.md</url>
+  <branding>
+    <color type="primary" scheme_preference="light">#efe7da</color>
+    <color type="primary" scheme_preference="dark">#5d3b3a</color>
+  </branding>
+  <requires>
+    <display_length compare="ge">960</display_length>
+  </requires>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
   <screenshots>
     <screenshot type="default">
+      <caption>All books as covers</caption>
+      <caption xml:lang="de">Alle Bücher als Umschläge</caption>
       <image>https://raw.githubusercontent.com/shelf-books/desktop/main/.github/assets/library_light.webp</image>
     </screenshot>
     <screenshot>
+      <caption>Reading, with highlights and the table of contents</caption>
+      <caption xml:lang="de">Lesen, mit Markierungen und Inhaltsverzeichnis</caption>
+      <image>https://raw.githubusercontent.com/shelf-books/desktop/main/.github/assets/reader_light.webp</image>
+    </screenshot>
+    <screenshot>
+      <caption>All about one book</caption>
+      <caption xml:lang="de">Alles über ein Buch</caption>
+      <image>https://raw.githubusercontent.com/shelf-books/desktop/main/.github/assets/book_light.webp</image>
+    </screenshot>
+    <screenshot>
+      <caption>The library as a table</caption>
+      <caption xml:lang="de">Die Bibliothek als Tabelle</caption>
       <image>https://raw.githubusercontent.com/shelf-books/desktop/main/.github/assets/table_light.webp</image>
+    </screenshot>
+    <screenshot>
+      <caption>Suggestions that say why</caption>
+      <caption xml:lang="de">Vorschläge mit Begründung</caption>
+      <image>https://raw.githubusercontent.com/shelf-books/desktop/main/.github/assets/for_you_light.webp</image>
+    </screenshot>
+    <screenshot>
+      <caption>The books of an author, with those you have</caption>
+      <caption xml:lang="de">Die Bücher einer Person, mit denen, die du hast</caption>
+      <image>https://raw.githubusercontent.com/shelf-books/desktop/main/.github/assets/author_light.webp</image>
+    </screenshot>
+    <screenshot>
+      <caption>Details beside the library</caption>
+      <caption xml:lang="de">Einzelheiten neben der Bibliothek</caption>
+      <image>https://raw.githubusercontent.com/shelf-books/desktop/main/.github/assets/details_light.webp</image>
+    </screenshot>
+    <screenshot>
+      <caption>In dark colours</caption>
+      <caption xml:lang="de">In dunklen Farben</caption>
+      <image>https://raw.githubusercontent.com/shelf-books/desktop/main/.github/assets/library_dark.webp</image>
+    </screenshot>
+    <screenshot>
+      <caption>Reading in dark colours</caption>
+      <caption xml:lang="de">Lesen in dunklen Farben</caption>
+      <image>https://raw.githubusercontent.com/shelf-books/desktop/main/.github/assets/reader_dark.webp</image>
     </screenshot>
   </screenshots>
   <content_rating type="oars-1.1" />
+  <releases>
+    <release version="0.1.0" date="2026-12-28">
+      <url type="details">https://github.com/shelf-books/desktop/releases/tag/v0.1.0</url>
+      <description>
+        <p>The first release.</p>
+        <p xml:lang="de">Die erste Version.</p>
+      </description>
+    </release>
+  </releases>
 </component>

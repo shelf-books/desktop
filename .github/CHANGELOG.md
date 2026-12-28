@@ -2,9 +2,9 @@
 
 What changed for people who use Shelf for desktop.
 
-## Unreleased
+## 0.1.0 (2026-12-28)
 
-There is no release yet. What the first one will have:
+The first release:
 
 - **Library**: add books by a button or by dropping files and folders, search while typing,
   see all books as covers or as a table, sort them, and undo every step.

@@ -8,7 +8,7 @@
 Name:           shelf-books
 Version:        @VERSION@
 Release:        0
-Summary:        Keep a library of your books
+Summary:        Read and manage your books
 License:        MIT
 URL:            https://shlf.bid
 Source0:        shelf-books-%{version}-linux-x64.tar.gz
@@ -20,8 +20,18 @@ Requires:       libwayland-client.so.0()(64bit)
 Requires:       libwayland-egl.so.1()(64bit)
 
 %description
-A fast, native book app. Add books by dropping files, search while typing, and
-sort them by shelves, lists and ratings. No account, no ads, no tracking.
+Shelf keeps all your books in one place, opens them, and helps you find the
+next one. It stays fast with a hundred thousand books and needs no account.
+There are no ads and no tracking.
+
+- Reads EPUB, FB2, MOBI, AZW3, DOCX, HTML, text, PDF and CBZ
+- Highlights with notes, bookmarks, and pages the way you like them
+- Shelves, lists, series, tags and ratings, and changes to many books at once
+- Searches saved as lists that fill themselves
+- Millions of books of shlf.bid to search, also offline once downloaded
+- Suggestions that say why, chosen on your computer
+- Encrypted sync between paired devices
+- Import from Calibre, Goodreads and StoryGraph
 
 %prep
 %setup -q -n shelf-books-%{version}-linux-x64

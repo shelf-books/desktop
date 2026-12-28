@@ -973,8 +973,10 @@ mod tests {
         cx.simulate_keystrokes("tab tab enter");
         let books = folder.path().join("other");
         fs::create_dir(&books).unwrap();
+        // The settings are on disk before the library knows the folder.
+        view.update(cx, |view, _| view.settings.is_books_folder_missing = true);
         choose(&books, cx);
-        wait(&view, cx, |_| saved(folder.path()).books.is_some());
+        wait(&view, cx, |view| !view.settings.is_books_folder_missing);
         fs::rename(moved_path, books.join("renamed.txt")).unwrap();
 
         let find = |book: String, cx: &VisualTestContext| {
