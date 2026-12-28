@@ -3,7 +3,7 @@
 
 use library::{
     About, Change, Cover, FileState, Found, Kind, Library, Order, Sort, Store, Tag, View,
-    find_books, list, matches, new_item, replace_file,
+    find_books, list, markdown, matches, new_item, replace_file,
 };
 use rusqlite::Connection;
 use serde_json::{Map, Value, json};
@@ -999,4 +999,60 @@ fn replaces_a_file_that_is_being_read() {
     assert_eq!(fs::read(&path).unwrap(), b"new");
     assert_eq!(std::io::read_to_string(&mut reader).unwrap(), "old");
     assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn collects_and_exports_notes() {
+    let (_folder, mut library) = new_library();
+    let books = json!({ "title": "Walden", "author": "Thoreau", "review": "Slow." });
+    set(&mut library, "book:1", books);
+    set(
+        &mut library,
+        "book:2",
+        json!({ "title": "Émile", "same": null }),
+    );
+    set(
+        &mut library,
+        "book:3",
+        json!({ "title": "Emile", "same": "book:2" }),
+    );
+    set(
+        &mut library,
+        "book:4",
+        json!({ "title": "Gone", "removed": true }),
+    );
+    let mark = |book: &str, text: &str, part: f64| {
+        json!({
+            "book": book, "text": text, "color": "Blue", "chapter": "Economy",
+            "start": { "offset": 1, "quote": "x", "part": part },
+        })
+    };
+    set(&mut library, "highlight:a", mark("book:1", "later", 0.5));
+    let mut first = mark("book:1", "two\nlines", 0.126);
+    first["note"] = "Mine".into();
+    set(&mut library, "highlight:b", first);
+    set(&mut library, "highlight:c", mark("book:3", "merged", 0.0));
+    set(
+        &mut library,
+        "highlight:d",
+        mark("book:4", "of a removed book", 0.0),
+    );
+    let mut removed = mark("book:1", "removed", 0.0);
+    removed["removed"] = true.into();
+    set(&mut library, "highlight:e", removed);
+    let position = json!({ "page": 3, "pages": 10 });
+    let bookmark = json!({ "book": "book:1", "position": position, "excerpt": "here" });
+    set(&mut library, "bookmark:f", bookmark);
+
+    let notes = library.notes("").unwrap();
+    let texts: Vec<_> = notes.iter().map(|it| it.text.as_str()).collect();
+    assert_eq!(texts, ["merged", "", "two\nlines", "here", "later"]);
+    assert_eq!(notes[0].book, "book:2");
+    let found = library.notes("ECONOMY mine").unwrap();
+    assert_eq!(found, [notes[2].clone()]);
+    assert_eq!(
+        markdown(&notes[1..]),
+        "# Walden\n\nThoreau\n\nSlow.\n\n## Economy\n\n> two\n> lines (13 %)\n\nMine\n\
+         \n- here (30 %)\n\n> later (50 %)\n"
+    );
 }

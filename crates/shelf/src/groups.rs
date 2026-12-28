@@ -188,6 +188,7 @@ impl LibraryView {
     pub fn scroll_to_top(&self) {
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.uneven.scroll_to(ListOffset::default());
+        self.notes.scroll_to_top();
     }
 
     /// Has to know of other lines, but stays where it is.

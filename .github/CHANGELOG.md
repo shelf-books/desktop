@@ -4,6 +4,9 @@ What changed for people who use Shelf for desktop.
 
 ## Unreleased
 
+- **Notes**: all highlights, notes and bookmarks of all books in one place. Search them,
+  filter them by colour, open the page they are on, and export those of one or all books as
+  Markdown, for example for Obsidian.
 - **Windows**: settings and the files for Shelf for Android are also saved while another
   program, such as a virus scanner, reads them.
 
