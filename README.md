@@ -13,9 +13,9 @@ A fast, native book app for Windows, Linux and macOS. No account, no ads, no tra
 </p>
 
 > [!NOTE]
-> Shelf for desktop is in development: it keeps a library and opens books, but no
-> PDFs and comics yet, and there is nothing to download. To read on your phone today, use
-> [Shelf for Android](https://github.com/shelf-books/android).
+> Shelf for desktop is in development: it keeps a library and opens books. PDFs and
+> comics can be added, but not opened yet, and there is nothing to download. To read on your
+> phone today, use [Shelf for Android](https://github.com/shelf-books/android).
 
 ## What it will do
 
@@ -25,6 +25,19 @@ A fast, native book app for Windows, Linux and macOS. No account, no ads, no tra
 
 It is designed for large screens, keyboard and mouse, and shares no code or layout with
 the Android app. Only the sync protocol will be common to both.
+
+## Command line
+
+The same program also works without its window, even while the app is open:
+
+```sh
+shelf-books import ~/Books goodreads.csv  # books, folders, a Calibre folder or CSV
+shelf-books export books.csv              # or books.json, or - for JSON to a pipe
+shelf-books check                         # find missing, changed and broken files
+```
+
+`import --offline` does not look books up on [shlf.bid](https://shlf.bid). The exit code is
+not 0 if something went wrong. `shelf-books --help` shows the rest.
 
 ## Platforms
 

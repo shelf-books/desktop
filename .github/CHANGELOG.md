@@ -14,4 +14,6 @@ There is no release yet. What the first one will have:
   contents, search, highlights with notes, bookmarks, and your choice of font, size, spacing,
   width and page colour. A book opens where you stopped.
 - **Details**: shelf, rating, notes, dates and lists of each book.
+- **Command line**: `shelf-books import`, `export` and `check` add books, also from Calibre,
+  Goodreads and StoryGraph, write them to CSV or JSON, and find missing or broken files.
 - **Covers** come from the book, else from [shlf.bid](https://shlf.bid).
