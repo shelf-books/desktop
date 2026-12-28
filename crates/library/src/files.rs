@@ -270,10 +270,12 @@ impl Library {
         let item = self.item_for(known, &mut book, hash.as_deref(), find)?;
 
         let old = self.store.item(&item)?;
-        book.entry("added").or_insert(now()?.into());
         book.retain(|name, value| {
             !old.contains_key(name) && !value.is_null() && value != "" && value != 0
         });
+        if !old.contains_key("added") {
+            book.entry("added").or_insert(now()?.into());
+        }
         if let Some(source) = &source
             && !old.contains_key("file")
         {

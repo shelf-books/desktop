@@ -583,6 +583,7 @@ fn imports_goodreads_and_exports_the_same() {
     assert_eq!(book["list:sea side"], "Sea Side");
     assert_eq!(library.lists().unwrap().len(), 1);
     assert_eq!(field(&library, &items[1], "author"), "Weber");
+    assert!(field(&library, &items[1], "added").is_i64(), "has no date");
 
     let csv = library.export_csv().unwrap();
     assert!(csv.contains("2024/02/29,2023/12/31,read,Sea Side"), "{csv}");
