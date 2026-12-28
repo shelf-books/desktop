@@ -13,17 +13,21 @@ mod import;
 mod offline;
 mod recommend;
 mod shelf;
+mod views;
 
 pub use about::{About, Tag, tag};
 pub use catalogue::{Catalogue, Found, Wanted, author_of};
 pub use check::FileState;
 pub use files::{Cover, Find, find_books};
 pub use recommend::{Own, Reason, Suggestion};
-pub use shelf::{Book, Kind, Order, Shelf, Value as Entry, matches};
+pub use shelf::{
+    Book, Kind, LENGTHS, Order, Shelf, Sort, Value as Entry, matches, plain,
+};
 pub use sync::{Change, Store, device_id};
+pub use views::View;
 
 use anyhow::Result;
-use jiff::{Timestamp, ZonedDateTime};
+use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
 use rusqlite::Connection;
 use serde_json::{Map, Value, json};
 use std::{
@@ -83,12 +87,12 @@ impl Library {
         &self.covers
     }
 
-    pub fn shelf(&self, order: Order) -> Result<Shelf> {
+    pub fn shelf(&self, sort: impl Into<Sort>) -> Result<Shelf> {
         let removed = self.removed()?;
         let same = self.same()?;
         let fields = [
             "title", "author", "shelf", "added", "language", "rating", "series",
-            "volume", "year", "pages", "file",
+            "volume", "year", "pages", "file", "finished",
         ];
         let (path, device) = (&self.path, &self.device);
         let read = |field| sorted(&Store::open(path, device)?, field);
@@ -99,7 +103,7 @@ impl Library {
             (found, abouts)
         });
         let mut values = found.into_iter().collect::<Result<Vec<_>>>()?;
-        let (titles, others) = values.split_first_mut().expect("there are eleven");
+        let (titles, others) = values.split_first_mut().expect("there are twelve");
         let [
             authors,
             shelves,
@@ -111,9 +115,10 @@ impl Library {
             years,
             pages,
             files,
+            finished,
         ] = others
         else {
-            unreachable!("there are eleven")
+            unreachable!("there are twelve")
         };
         let (mut abouts, tags) = (abouts?.into_iter().peekable(), self.tags()?);
         // Many books share few tags.
@@ -134,6 +139,17 @@ impl Library {
             lists.entry(item).or_default().push(field);
         }
 
+        let mut earlier = HashMap::<_, Vec<_>>::new();
+        for (item, field, _) in self.store.fields("read:")? {
+            let time = field["read:".len()..].parse::<i64>().unwrap_or(0);
+            earlier.entry(item).or_default().push(time);
+        }
+        let zone = TimeZone::system();
+        let year = |time: i64| {
+            let time = Timestamp::from_millisecond(time).ok()?;
+            Some(zone.to_datetime(time).year())
+        };
+
         let mut books = Vec::new();
         for (item, title) in titles {
             let is_merged = same.contains_key(&item) && follow(&same, &item) != item;
@@ -147,7 +163,7 @@ impl Library {
                 Value::String(name) => (name, volume.unwrap_or(0)),
                 _ => (about.series, volume.unwrap_or(about.volume)),
             };
-            let year = take(years, &item).as_i64().unwrap_or(about.year);
+            let published = take(years, &item).as_i64().unwrap_or(about.year);
             let pages = take(pages, &item).as_i64().unwrap_or(about.pages);
             let mut tags: Vec<_> = about.tags.iter().map(|it| shared(it)).collect();
             for (field, label) in own_tags.remove(&item).into_iter().flatten() {
@@ -157,6 +173,16 @@ impl Library {
                     tags.push(shared(slug));
                 }
             }
+            let finished = take(finished, &item).as_i64().unwrap_or(0);
+            let reads = earlier
+                .remove(&item)
+                .into_iter()
+                .flatten()
+                .chain([finished]);
+            let years = reads.filter(|time| *time > 0).filter_map(year);
+            let mut years: Vec<_> = years.collect();
+            years.sort_unstable();
+            years.dedup();
             books.push(Book {
                 title: into_text(title),
                 author: into_text(take(authors, &item)),
@@ -169,13 +195,15 @@ impl Library {
                 series,
                 volume,
                 tags,
-                year,
+                finished,
+                years_read: years,
+                year: published,
                 pages,
                 description: about.description,
                 item,
             });
         }
-        Ok(Shelf::new(books, order, tags))
+        Ok(Shelf::new(books, sort.into(), tags))
     }
 
     /// Records what the user changed, as one step for `undo`.

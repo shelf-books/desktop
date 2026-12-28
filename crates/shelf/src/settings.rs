@@ -4,22 +4,23 @@
 //! What the user can choose for this computer, and the page to do it.
 
 use crate::{
-    books::{Column, Picture},
+    books::{Column, Layout, Picture},
     catalogue::Download,
     details::{labelled, time_text},
-    folders::Folders,
     library_view::{Librarian, LibraryView, Message},
+    places::Visit,
     sides::Sides,
     texts::TEXTS,
     theme::{Colors, GAP, SERIF, Theme, choose_colors, icon},
 };
 use anyhow::{Context as _, Result, ensure};
 use gpui::{
-    Context, Div, ElementId, FocusHandle, FontWeight, PathPromptOptions, Role,
-    ScrollHandle, SharedString, Stateful, Task, Window, actions, div, prelude::*, px,
+    App, Bounds, Context, Div, ElementId, FocusHandle, FontWeight, PathPromptOptions,
+    Pixels, Role, ScrollHandle, SharedString, Size, Stateful, Task, Window, WindowBounds,
+    actions, div, point, prelude::*, px, size,
 };
 use jiff::ZonedDateTime;
-use library::{Find, Library};
+use library::{Find, Library, Sort};
 use serde::{Deserialize, Serialize};
 use std::{
     cell::Cell,
@@ -33,6 +34,10 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
+pub const SMALLEST_WINDOW: Size<Pixels> = Size {
+    width: px(960.0),
+    height: px(560.0),
+};
 const SECTIONS: usize = 8;
 /// Its row on the page.
 pub const DEVICES_ROW: usize = 3;
@@ -65,6 +70,44 @@ pub struct Settings {
     pub sides: Sides,
     /// Of the table.
     pub columns: Vec<Column>,
+    pub left: Left,
+}
+
+/// How the window was when it was closed.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Left {
+    /// Its place and size, None at the first start.
+    window: Option<[f32; 4]>,
+    is_maximized: bool,
+    pub layout: Layout,
+    pub sort: Sort,
+    pub is_grouped: bool,
+    pub visit: Visit,
+}
+
+impl Left {
+    pub fn bounds(&self, cx: &App) -> WindowBounds {
+        let usual = size(px(1280.0), px(820.0));
+        let last = self.window.map(|[x, y, width, height]| {
+            let size = size(px(width), px(height)).max(&SMALLEST_WINDOW);
+            Bounds::new(point(px(x), px(y)), size)
+        });
+        // The screen it was on can be gone.
+        let is_seen = |bounds: &Bounds<_>| {
+            let displays = cx.displays().into_iter();
+            displays
+                .map(|it| it.bounds())
+                .any(|it| it.contains(&bounds.center()))
+        };
+        let size = last.map_or(usual, |last| last.size);
+        let last = last.filter(is_seen);
+        let bounds = last.unwrap_or_else(|| Bounds::centered(None, size, cx));
+        match self.is_maximized {
+            true => WindowBounds::Maximized(bounds),
+            false => WindowBounds::Windowed(bounds),
+        }
+    }
 }
 
 impl Default for Settings {
@@ -76,6 +119,7 @@ impl Default for Settings {
             shared_folder: None,
             sides: Sides::default(),
             columns: vec![Column::Title, Column::Author, Column::Shelf, Column::Added],
+            left: Left::default(),
         }
     }
 }
@@ -125,9 +169,7 @@ enum Sync {
 }
 
 impl SettingsPage {
-    pub fn open(folders: &Folders, cx: &mut Context<LibraryView>) -> SettingsPage {
-        // On the thread of the window, because its first frame needs the colours.
-        let saved = Settings::read(&folders.settings());
+    pub fn open(saved: Settings, cx: &mut Context<LibraryView>) -> SettingsPage {
         choose_colors(saved.colors, cx);
         SettingsPage {
             is_online: Arc::new(saved.is_online.into()),
@@ -194,6 +236,27 @@ impl LibraryView {
         self.after(saved, window, cx, |view, (), window, cx| {
             then(view, window, cx);
         });
+    }
+
+    pub fn remember_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let bounds = window.window_bounds();
+        let (place, size) = (bounds.get_bounds().origin, bounds.get_bounds().size);
+        let window_was = [place.x, place.y, size.width, size.height].map(f32::from);
+        // The catalogue would be asked before the user wants something.
+        let visit = Some(&self.visit).filter(|visit| !visit.is_catalogue());
+        let mut visit = visit.cloned().unwrap_or_default();
+        // Anything else that was typed would look like missing books.
+        let query = self.open_view().map(|view| view.query.clone());
+        visit.query = query.unwrap_or_default().into();
+        let left = Left {
+            window: Some(window_was),
+            is_maximized: matches!(bounds, WindowBounds::Maximized(_)),
+            layout: self.layout,
+            sort: self.sort,
+            is_grouped: self.is_grouped,
+            visit,
+        };
+        self.change_settings(|it| it.left = left, window, cx, |_, _, _| ());
     }
 
     fn move_books(
@@ -751,9 +814,12 @@ pub fn text_button(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::library_view::{
-        Start,
-        tests::{open, wait},
+    use crate::{
+        folders::Folders,
+        library_view::{
+            Start,
+            tests::{open, wait},
+        },
     };
     use futures::executor::block_on;
     use gpui::{Entity, TestAppContext, VisualTestContext, WindowAppearance};
@@ -846,6 +912,46 @@ mod tests {
         assert_eq!(folders.books_folder(), folders.books);
         fs::write(folders.settings(), "{").unwrap();
         assert!(start(cx) == Colors::Light.theme());
+    }
+
+    #[gpui::test]
+    fn opens_the_window_as_it_was_left(cx: &mut TestAppContext) {
+        let (folder, view, mut visual) = open(["Emma", "Momo"], cx);
+        let visual = &mut visual;
+        let search = view.read_with(visual, |view, _| view.search.clone());
+        search.update(visual, |search, cx| search.update("mo", cx));
+        let saved = |view: &LibraryView| view.open_view().is_some();
+        view.update_in(visual, |view, window, cx| {
+            view.show_as(Layout::Table, cx);
+            view.is_grouped = true;
+            view.sort_by(Order::Title, window, cx);
+            view.ask_for_name("With mo", window, cx);
+            view.name_given(window, cx);
+        });
+        wait(&view, visual, saved);
+        search.update(visual, |search, cx| search.update("", cx));
+        view.update_in(visual, |view, window, cx| {
+            view.remember_window(window, cx);
+        });
+        let folders = Folders::inside(folder.path());
+        let is_written = |_: &LibraryView| {
+            Settings::read(&folders.settings())
+                .left
+                .visit
+                .view
+                .is_some()
+        };
+        wait(&view, visual, is_written);
+
+        let (again, mut visual) = cx.add_window_view(|window, cx| {
+            LibraryView::new(Start::new(folders.clone()), None, window, cx)
+        });
+        wait(&again, &mut visual, |view| view.shown.len() == 1);
+        again.read_with(&visual, |view, _| {
+            assert!(saved(view) && view.is_grouped && view.layout == Layout::Table);
+            assert_eq!(view.sort.order, Order::Title);
+            assert_eq!(view.place_name(), "With mo");
+        });
     }
 
     #[gpui::test]

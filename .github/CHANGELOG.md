@@ -18,11 +18,16 @@ There is no release yet. What the first one will have:
   series and editions, and add books you have no file of. Download the whole catalogue in the
   settings, about 8 GB, to search it without internet.
 - **Pages** for authors, series, categories, tags and languages, each with your books or those
-  of the whole catalogue. A series shows its volumes in order and which ones you have.
+  of the whole catalogue. A series shows its volumes in order, how many you have and have
+  read, and puts the missing ones on "Want to read" with one click.
 - **For you**: books to read next, each with the reason, such as a rare topic it shares with a
   book you liked. Chosen on your computer, and "Not for me" keeps a book away.
 - **Filters** by author, series, category, tag, language, year, rating and shelf, in the
-  library and in the catalogue, and more ways to sort.
+  library and in the catalogue.
+- **Lists that fill themselves**: save a search with its filters under a name, and the list
+  always has the books that fit.
+- **Sorting** both ways, and headings that group the books, such as by author, series, year
+  or the month you finished them.
 - **Search** that suggests authors, series, tags and books while you type.
 - **Table** with the columns you choose, such as series, tags, description, year or pages.
 - **Details**: shelf, rating, notes, dates, lists, series and tags of each book, beside the
@@ -33,6 +38,7 @@ There is no release yet. What the first one will have:
   all with Ctrl+A, then rate, tag, move, correct or remove them in one step.
 - **Menus**: a right click, or Shift+F10, shows what can be done with a book. That of a list
   renames or deletes it.
+- **The window** opens the way you left it: place, size, order and what was open.
 - **Command line**: `shelf-books import`, `export` and `check` add books, also from Calibre,
   Goodreads and StoryGraph, write them to CSV or JSON, and find missing or broken files.
 - **Covers** come from the book, else from [shlf.bid](https://shlf.bid).

@@ -7,15 +7,17 @@ use crate::{
     catalogue::CATALOGUE,
     covers::RATIO,
     details::date_text,
+    groups::Line,
     library_view::{Add, LibraryView},
     places::label,
     texts::TEXTS,
     theme::{GAP, SERIF, Theme, icon, shadow},
 };
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, MouseButton, MouseDownEvent, ObjectFit,
-    RenderImage, Rgba, Role, SharedString, Window, canvas, div, img, linear_color_stop,
-    linear_gradient, prelude::*, px, relative, rgb, uniform_list,
+    AnyElement, ClickEvent, Context, Div, ListOffset, MouseButton, MouseDownEvent,
+    ObjectFit, RenderImage, Rgba, Role, SharedString, Window, canvas, div, img,
+    linear_color_stop, linear_gradient, list, prelude::*, px, relative, rgb,
+    uniform_list,
 };
 use library::{Book, Kind, Order, Tag};
 use serde::{Deserialize, Serialize};
@@ -39,8 +41,9 @@ const ROW_HEIGHT: f32 = 36.0;
 const CLOTH: [u32; 6] = [0x5d3b3a, 0x39504a, 0x3d4a63, 0x6a5232, 0x574560, 0x4c5638];
 const ON_CLOTH: u32 = 0xf3e9d8;
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub enum Layout {
+    #[default]
     Covers,
     Table,
 }
@@ -71,10 +74,11 @@ pub enum Column {
     Pages,
     Lists,
     Added,
+    Finished,
 }
 
 impl Column {
-    pub const ALL: [Column; 13] = [
+    pub const ALL: [Column; 14] = [
         Column::Title,
         Column::Author,
         Column::Series,
@@ -88,6 +92,7 @@ impl Column {
         Column::Pages,
         Column::Lists,
         Column::Added,
+        Column::Finished,
     ];
 
     pub fn name(self) -> &'static str {
@@ -105,6 +110,7 @@ impl Column {
             Column::Pages => TEXTS.pages,
             Column::Lists => TEXTS.lists,
             Column::Added => TEXTS.added,
+            Column::Finished => TEXTS.finished,
         }
     }
 
@@ -120,6 +126,7 @@ impl Column {
             Column::Year => Order::Year,
             Column::Pages => Order::Pages,
             Column::Added => Order::Added,
+            Column::Finished => Order::Finished,
             Column::Categories | Column::Tags | Column::Description | Column::Lists => {
                 return None;
             }
@@ -131,7 +138,7 @@ impl Column {
         match self {
             Column::Year | Column::Pages => Some(68.0),
             Column::Rating | Column::Language => Some(100.0),
-            Column::Added | Column::Shelf => Some(116.0),
+            Column::Added | Column::Finished | Column::Shelf => Some(116.0),
             _ => None,
         }
     }
@@ -162,22 +169,18 @@ impl LibraryView {
 
         let is_table = self.layout == Layout::Table;
         let list = match self.layout {
-            Layout::Table => uniform_list(
-                "rows",
-                self.shown.len(),
-                cx.processor(|view, rows, window, cx| view.table_rows(rows, window, cx)),
-            ),
+            Layout::Table => {
+                let rows = cx.processor(|view, rows, window, cx| {
+                    view.table_rows(rows, window, cx)
+                });
+                let rows = uniform_list("rows", self.line_count(), rows);
+                rows.track_scroll(&self.scroll)
+                    .size_full()
+                    .into_any_element()
+            }
             Layout::Covers => {
                 self.arrange(window);
-                uniform_list(
-                    "covers",
-                    self.shown.len().div_ceil(self.columns),
-                    cx.processor(|view, rows, window, cx| {
-                        view.cover_rows(rows, window, cx)
-                    }),
-                )
-                // Room for the ring around a chosen cover.
-                .pt_2()
+                self.cover_list(cx)
             }
         };
         let view = cx.entity();
@@ -196,9 +199,11 @@ impl LibraryView {
             .track_focus(&self.books)
             .flex_1()
             .min_h_0()
-            .child(list.track_scroll(&self.scroll).size_full());
-        let offset = self.scroll.0.borrow().base_handle.offset();
-        let is_scrolled = offset.y < px(0.0);
+            .child(list);
+        let is_scrolled = match self.has_uneven_lines() {
+            true => self.uneven.logical_scroll_top() != ListOffset::default(),
+            false => self.scroll.0.borrow().base_handle.offset().y < px(0.0),
+        };
         // Books leave softly under the head instead of being cut off.
         let fade = linear_gradient(
             180.0,
@@ -265,8 +270,49 @@ impl LibraryView {
         self.cover_width = width / columns - GAP;
         if columns as usize != self.columns {
             self.columns = columns as usize;
+            self.renew_lines();
             self.keep_chosen_visible();
         }
+    }
+
+    fn cover_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        // Room for the ring around a chosen cover.
+        let room = |list: Div| list.size_full().into_any_element();
+        if !self.has_uneven_lines() {
+            let rows =
+                cx.processor(|view, rows, window, cx| view.cover_rows(rows, window, cx));
+            let rows = uniform_list("covers", self.line_count(), rows).pt_2();
+            let rows = rows.track_scroll(&self.scroll).size_full();
+            return rows.into_any_element();
+        }
+        if self.uneven.item_count() != self.line_count() {
+            self.renew_lines();
+        }
+        self.visible = 0..0;
+        let line = cx.processor(|view, line: usize, window, cx| {
+            let before = view.visible.clone();
+            let row = view.cover_rows(line..line + 1, window, cx).pop();
+            if !before.is_empty() {
+                let start = before.start.min(view.visible.start);
+                view.visible = start..before.end.max(view.visible.end);
+            }
+            row.unwrap_or_else(div).into_any_element()
+        });
+        room(
+            div()
+                .pt_2()
+                .child(list(self.uneven.clone(), line).size_full()),
+        )
+    }
+
+    /// Remembers which books these lines show.
+    fn see(&mut self, lines: &[Line]) {
+        let books = lines.iter().filter_map(|line| match line {
+            Line::Books(places) => Some(places.clone()),
+            Line::Heading(_) => None,
+        });
+        let seen = books.reduce(|first, last| first.start..last.end);
+        self.visible = seen.unwrap_or(self.visible.clone());
     }
 
     fn cover_rows(
@@ -275,20 +321,17 @@ impl LibraryView {
         window: &Window,
         cx: &Context<Self>,
     ) -> Vec<Div> {
-        let places = |rows: Range<usize>| {
-            let end = (rows.end * self.columns).min(self.shown.len());
-            rows.start * self.columns..end
-        };
-        let visible = places(rows.clone());
-        let rows: Vec<_> = rows.map(|row| places(row..row + 1)).collect();
-        self.visible = visible;
-
+        let lines = self.lines(rows);
+        self.see(&lines);
         let theme = Theme::of(window, cx);
-        let row = |places: Range<usize>| {
-            let cards = places.map(|place| self.cover_card(place, theme, window, cx));
-            div().flex().gap(px(GAP)).px(px(GAP)).children(cards)
+        let row = |line: Line| match line {
+            Line::Heading(group) => div().child(self.heading(group, theme).pb_3()),
+            Line::Books(places) => {
+                let cards = places.map(|place| self.cover_card(place, theme, window, cx));
+                div().flex().gap(px(GAP)).px(px(GAP)).children(cards)
+            }
         };
-        rows.into_iter().map(row).collect()
+        lines.into_iter().map(row).collect()
     }
 
     fn cover_card(
@@ -319,9 +362,15 @@ impl LibraryView {
             true => CAPTION_HEIGHT,
             false => REASON_HEIGHT,
         };
-        let is_known = self.visit.is_catalogue() && book.added > 0;
+        let is_catalogue = self.visit.is_catalogue();
+        let is_known = is_catalogue && book.added > 0;
+        // Which volumes are missing is seen at once.
+        let is_missing = is_series && is_catalogue && !is_known;
         let mark = is_known.then(|| {
-            let mark = icon(icon!("check"), theme.on_accent).size(px(14.0));
+            let shelves = TEXTS.shelves();
+            let shelf = shelves.iter().find(|(shelf, ..)| *shelf == book.shelf);
+            let picture = shelf.map_or(icon!("check"), |(.., picture)| *picture);
+            let mark = icon(picture, theme.on_accent).size(px(14.0));
             let badge = div().absolute().top_2().right_2().p_1();
             badge.rounded_full().bg(theme.accent).child(mark)
         });
@@ -347,6 +396,7 @@ impl LibraryView {
             .child(
                 cover(theme, picture, &book.title, &book.author, self.cover_width)
                     .relative()
+                    .when(is_missing, |cover| cover.opacity(0.45))
                     .children(mark)
                     .children(ring),
             )
@@ -373,10 +423,20 @@ impl LibraryView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        self.visible = rows.clone();
         let theme = Theme::of(window, cx);
-        rows.map(|place| self.table_row(place, theme, window, cx).into_any_element())
-            .collect()
+        let lines = self.lines(rows);
+        self.see(&lines);
+        let row = |line: Line| match line {
+            Line::Heading(group) => {
+                let heading = self.heading(group, theme).h(px(ROW_HEIGHT)).pt_2();
+                heading.into_any_element()
+            }
+            Line::Books(places) => {
+                let row = self.table_row(places.start, theme, window, cx);
+                row.into_any_element()
+            }
+        };
+        lines.into_iter().map(row).collect()
     }
 
     fn table_row(
@@ -460,12 +520,10 @@ impl LibraryView {
             let Some(order) = order else {
                 return cell.items_center().h(px(28.0)).pr_4().child(name);
             };
-            let is_chosen = self.order == order;
-            let arrow = match order {
-                Order::Added | Order::Year | Order::Rating | Order::Pages => {
-                    icon!("arrow-down")
-                }
-                _ => icon!("arrow-up"),
+            let is_chosen = self.sort.order == order;
+            let arrow = match order.is_falling() != self.sort.is_reversed {
+                true => icon!("arrow-down"),
+                false => icon!("arrow-up"),
             };
             let arrow = is_chosen.then(|| icon(arrow, theme.text).size(px(14.0)));
             let head = theme
@@ -532,6 +590,7 @@ impl LibraryView {
                 format!("{} {}", book.series, book.volume).into()
             }
             Column::Series => SharedString::from(&book.series),
+            Column::Shelf if book.shelf.is_empty() => SharedString::default(),
             Column::Shelf => label(Kind::Shelf, &book.shelf),
             Column::Rating => label(Kind::Rating, &book.rating.to_string()),
             Column::Language => label(Kind::Language, book.spoken()),
@@ -549,7 +608,8 @@ impl LibraryView {
                 lists.join(", ").into()
             }
             Column::Added if book.added > 0 => date_text(book.added).into(),
-            Column::Added => SharedString::default(),
+            Column::Finished if book.finished > 0 => date_text(book.finished).into(),
+            Column::Added | Column::Finished => SharedString::default(),
         }
     }
 

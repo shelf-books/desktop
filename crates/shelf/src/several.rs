@@ -15,7 +15,7 @@ use gpui::{
     AnyElement, ClickEvent, Context, Div, Entity, Pixels, Point, Role, Stateful,
     Subscription, Window, actions, div, prelude::*, px,
 };
-use library::Book;
+use library::{Book, Library, View};
 use serde_json::{Map, json};
 use std::collections::HashSet;
 
@@ -402,11 +402,7 @@ impl LibraryView {
         let rename = rename.on_click(cx.listener(|view, _, window, cx| {
             let list = view.places.iter().find(|it| it.field == view.menu.list);
             let name = list.map(|it| it.name.clone()).unwrap_or_default();
-            view.menu.name.update(cx, |field, cx| {
-                field.clear(cx);
-                field.update(&name, cx);
-            });
-            view.open_choice(Menu::Name, window, cx);
+            view.ask_for_name(&name, window, cx);
         }));
         let delete = menu_entry(theme, TEXTS.delete_list, icon!("trash"));
         let delete = delete.on_click(cx.listener(|view, _, window, cx| {
@@ -418,12 +414,63 @@ impl LibraryView {
         vec![rename.into_any_element(), delete.into_any_element()]
     }
 
+    /// For `Menus::list`, or for a new list of what is shown.
+    pub fn ask_for_name(
+        &mut self,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.menu.name.update(cx, |field, cx| {
+            field.clear(cx);
+            field.update(name, cx);
+        });
+        self.open_choice(Menu::Name, window, cx);
+    }
+
     pub fn name_given(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.menu.name.read(cx).text().trim().to_owned();
         self.close_choice(window, cx);
-        if !name.is_empty() {
-            self.rename_list(Some(name), window, cx);
+        match self.menu.list.is_empty() {
+            _ if name.is_empty() => {}
+            true => self.save_view(name, window, cx),
+            false => self.rename_list(Some(name), window, cx),
         }
+    }
+
+    /// Makes a list that always has what is shown now.
+    fn save_view(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let view = View {
+            name,
+            place: self.visit.place.to_string(),
+            query: self.search.read(cx).text().trim().into(),
+            filter: self.visit.filter.clone(),
+        };
+        self.change_view(None, Some(view), window, cx);
+    }
+
+    fn change_view(
+        &mut self,
+        old: Option<View>,
+        view: Option<View>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let item = view.as_ref().map(View::item);
+        let open = self.visit.view.clone();
+        let is_open = old
+            .as_ref()
+            .is_none_or(|old| open == Some(old.item().into()));
+        let work =
+            move |library: &mut Library| library.change_view(old.as_ref(), view.as_ref());
+        // Not before, because a library that was read earlier does not know it yet.
+        self.ask(window, cx, work, move |view, (), window, cx| {
+            if is_open {
+                view.visit.view = item.map(Into::into);
+            }
+            view.show_changes(window, cx);
+            view.sync_soon(window, cx);
+        });
     }
 
     fn rename_list(
@@ -433,6 +480,14 @@ impl LibraryView {
         cx: &mut Context<Self>,
     ) {
         let list = self.menu.list.clone();
+        let old = self.views.iter().find(|view| view.item() == list.as_ref());
+        if let Some(old) = old.cloned() {
+            let new = name.map(|name| View {
+                name,
+                ..old.clone()
+            });
+            return self.change_view(Some(old), new, window, cx);
+        }
         if let Some(name) = name.as_ref().filter(|_| self.visit.place == list) {
             self.visit.place = library::list(name).0.into();
         }

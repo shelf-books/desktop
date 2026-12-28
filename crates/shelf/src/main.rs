@@ -36,6 +36,7 @@ mod devices;
 mod field;
 mod filters;
 mod folders;
+mod groups;
 mod library_view;
 mod measure;
 mod pages;
@@ -51,9 +52,7 @@ mod theme;
 
 use anyhow::Result;
 use folders::Folders;
-use gpui::{
-    App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size,
-};
+use gpui::{App, TitlebarOptions, WindowOptions, prelude::*};
 use library_view::{LibraryView, Start};
 use measure::Measurement;
 use std::{env, path::Path, process::ExitCode, time::Instant};
@@ -105,10 +104,10 @@ fn show(folders: Folders, measurement: Option<Measurement>) {
         reader::bind_keys(cx);
         field::bind_keys(cx);
 
-        let bounds = Bounds::centered(None, size(px(1280.0), px(820.0)), cx);
+        let bounds = start.left().bounds(cx);
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(960.0), px(560.0))),
+            window_bounds: Some(bounds),
+            window_min_size: Some(settings::SMALLEST_WINDOW),
             titlebar: Some(TitlebarOptions {
                 title: Some("Shelf".into()),
                 ..Default::default()
