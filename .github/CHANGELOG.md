@@ -39,6 +39,7 @@ There is no release yet. What the first one will have:
 - **Menus**: a right click, or Shift+F10, shows what can be done with a book. That of a list
   renames or deletes it.
 - **The window** opens the way you left it: place, size, order and what was open.
+- **Open with Shelf** in the file manager adds a book and shows it.
 - **Command line**: `shelf-books import`, `export` and `check` add books, also from Calibre,
   Goodreads and StoryGraph, write them to CSV or JSON, and find missing or broken files.
 - **Covers** come from the book, else from [shlf.bid](https://shlf.bid).

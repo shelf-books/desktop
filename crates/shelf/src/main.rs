@@ -55,7 +55,12 @@ use folders::Folders;
 use gpui::{App, TitlebarOptions, WindowOptions, prelude::*};
 use library_view::{LibraryView, Start};
 use measure::Measurement;
-use std::{env, path::Path, process::ExitCode, time::Instant};
+use std::{
+    env,
+    path::{Path, PathBuf},
+    process::ExitCode,
+    time::Instant,
+};
 
 fn main() -> Result<ExitCode> {
     let started = Instant::now();
@@ -72,15 +77,19 @@ fn main() -> Result<ExitCode> {
         ["--measure"] => measure::with_invented_books()?,
         ["--measure", _] => {
             let folders = Folders::inside(Path::new(&arguments[1]));
-            show(folders, Some(Measurement::new(started)));
+            show(Start::new(folders), Some(Measurement::new(started)));
         }
         ["import", ..] => return command::import(&arguments[1..]),
         ["export", _] => return command::export(Path::new(&arguments[1])),
         ["check"] => return command::check(),
         ["-h" | "--help"] => println!("{}", command::USAGE),
         ["-V" | "--version"] => println!("shelf-books {}", env!("CARGO_PKG_VERSION")),
-        [] => show(Folders::of_system()?, None),
-        [_] if Path::new(&arguments[0]).exists() => show(Folders::of_system()?, None),
+        // A file manager gives the books to open.
+        _ if arguments.iter().all(|it| Path::new(it).exists()) => {
+            let mut start = Start::new(Folders::of_system()?);
+            start.files = arguments.iter().map(PathBuf::from).collect();
+            show(start, None);
+        }
         _ => return Ok(command::refuse(&format!("Unknown: {}", words.join(" ")))),
     }
     Ok(ExitCode::SUCCESS)
@@ -95,8 +104,7 @@ fn keep_memory_small() {
     }
 }
 
-fn show(folders: Folders, measurement: Option<Measurement>) {
-    let start = Start::new(folders);
+fn show(start: Start, measurement: Option<Measurement>) {
     gpui_platform::application().run(move |cx: &mut App| {
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         theme::load_fonts(cx);

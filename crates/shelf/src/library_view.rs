@@ -144,6 +144,8 @@ pub struct Start {
     librarian: Librarian,
     read: BoxFuture<'static, Result<Read>>,
     settings: Settings,
+    /// Added at once, and opened if it is only one.
+    pub files: Vec<PathBuf>,
 }
 
 type Read = (Shelf, Vec<Place>, Vec<View>);
@@ -157,6 +159,7 @@ impl Start {
         Start {
             read: Box::pin(librarian.ask(move |library| read(library, sort))),
             settings,
+            files: Vec::new(),
             folders,
             link,
             librarian,
@@ -191,6 +194,8 @@ pub enum Message {
     /// Stays until it is closed.
     Failed(SharedString),
     Done(SharedString),
+    /// The item of a book to read next.
+    Open(String),
     Undoable(SharedString),
 }
 
@@ -200,6 +205,8 @@ pub struct LibraryView {
     pub scroll: UniformListScrollHandle,
     pub measurement: Option<Measurement>,
     pub folders: Folders,
+    /// Those the app was started with, until it can add them.
+    files: Vec<PathBuf>,
     pub librarian: Librarian,
     pub covers: Option<Arc<Covers>>,
     is_loaded: bool,
@@ -301,6 +308,7 @@ impl LibraryView {
             librarian,
             read,
             settings,
+            files,
         } = start;
         let left = settings.left.clone();
         let devices = Devices::new(link, window, cx);
@@ -358,6 +366,7 @@ impl LibraryView {
             opening: Task::ready(()),
             has_book_fonts: false,
             folders,
+            files,
         };
         let query = view.visit.query.clone();
         view.search
@@ -533,6 +542,8 @@ impl LibraryView {
                 view.learned = 0;
                 view.learn_about_books(window, cx);
                 view.load_page(cx);
+                let files = std::mem::take(&mut view.files);
+                view.add(files, true, window, cx);
                 cx.notify();
             },
         );
@@ -990,11 +1001,17 @@ impl LibraryView {
         });
         let files = async { files.await.unwrap_or(Ok(None)) };
         self.after(files, window, cx, |view, files, window, cx| {
-            view.add(files.unwrap_or_default(), window, cx);
+            view.add(files.unwrap_or_default(), false, window, cx);
         });
     }
 
-    fn add(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+    fn add(
+        &mut self,
+        paths: Vec<PathBuf>,
+        is_opened: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if paths.is_empty() {
             return;
         }
@@ -1003,18 +1020,27 @@ impl LibraryView {
             let find = |isbn: &str, title: &str, author: &str| {
                 covers.catalogue.find(isbn, title, author)
             };
-            let mut failed = Vec::new();
+            let (mut books, mut failed) = (Vec::new(), Vec::new());
             for (number, some) in files.chunks(ADDED_AT_ONCE).enumerate() {
                 let added = library.add(some, &find)?.into_iter().zip(some);
-                failed.extend(added.filter_map(|(book, path)| match book {
-                    Ok(_) => None,
-                    Err(_) => path.file_name().map(|it| it.display().to_string()),
-                }));
+                for (book, path) in added {
+                    match book {
+                        Ok(book) => books.push(book),
+                        Err(_) => {
+                            let name = path.file_name().unwrap_or_default();
+                            failed.push(name.display().to_string());
+                        }
+                    }
+                }
                 let done = number * ADDED_AT_ONCE + some.len();
                 report(format!("{done}/{}", files.len()));
             }
-            let message = format!("{}: {}", TEXTS.not_added, failed.join(", "));
-            Ok((!failed.is_empty()).then(|| Message::Failed(message.into())))
+            if !failed.is_empty() {
+                let message = format!("{}: {}", TEXTS.not_added, failed.join(", "));
+                return Ok(Some(Message::Failed(message.into())));
+            }
+            let is_opened = is_opened && books.len() == 1;
+            Ok(books.pop().filter(|_| is_opened).map(Message::Open))
         });
     }
 
@@ -1072,7 +1098,9 @@ impl LibraryView {
         cx: &mut Context<Self>,
     ) {
         self.message = None;
+        let mut opened = None;
         match result {
+            Ok(Some(Message::Open(book))) => opened = Some(book),
             Ok(Some(message @ Message::Done(_))) => self.show_for_a_moment(message, cx),
             Ok(message) => self.message = message,
             Err(error) => self.fail(&error, cx),
@@ -1085,6 +1113,10 @@ impl LibraryView {
             library.take_steps(changed);
             Ok(())
         });
+        if let Some(book) = opened {
+            self.open_book(book, Map::new(), window, cx);
+            self.read(window, cx);
+        }
         cx.notify();
     }
 
@@ -1428,9 +1460,10 @@ impl LibraryView {
             | Message::Failed(text)
             | Message::Done(text)
             | Message::Undoable(text) => text.clone(),
+            Message::Open(_) => return None,
         };
         let button = match message {
-            Message::Working(_) | Message::Done(_) => None,
+            Message::Working(_) | Message::Done(_) | Message::Open(_) => None,
             Message::Failed(_) => {
                 let close = icon!("x");
                 let close = theme.icon_button("close message", TEXTS.close, close, false);
@@ -1518,7 +1551,7 @@ impl Render for LibraryView {
                 cx.listener(|view, _, window, cx| view.back(&Back, window, cx)),
             )
             .on_drop(cx.listener(|view, dropped: &ExternalPaths, window, cx| {
-                view.add(dropped.paths().to_vec(), window, cx);
+                view.add(dropped.paths().to_vec(), false, window, cx);
             }))
             .drag_over::<ExternalPaths>(move |it, _, _, _| it.bg(theme.field))
             .child(self.content(window, cx))
@@ -1789,5 +1822,30 @@ pub mod tests {
             cx.simulate_input("nothing");
             wait(&view, cx, |view| view.shown.is_empty());
         }
+    }
+
+    #[gpui::test]
+    fn opens_a_file_it_was_started_with(cx: &mut TestAppContext) {
+        let (folder, _, _) = open(["Emma"], cx);
+        let folders = Folders::inside(folder.path());
+        fs::write(folders.settings(), r#"{"is_online": false}"#).unwrap();
+        let names = ["one.txt", "two.txt"];
+        let files = names.map(|name| {
+            let file = folder.path().join(name);
+            fs::write(&file, format!("The story of {name}")).unwrap();
+            file
+        });
+        let mut start = |files: &[PathBuf]| {
+            let mut start = Start::new(folders.clone());
+            start.files = files.to_vec();
+            cx.add_window_view(|window, cx| LibraryView::new(start, None, window, cx))
+        };
+
+        let (view, mut visual) = start(&files[..1]);
+        wait(&view, &mut visual, |view| view.reader.is_some());
+        let (view, mut visual) = start(&files);
+        wait(&view, &mut visual, |view| view.shown.len() == 3);
+        wait(&view, &mut visual, |view| view.message.is_none());
+        assert!(view.read_with(&visual, |view, _| view.reader.is_none()));
     }
 }

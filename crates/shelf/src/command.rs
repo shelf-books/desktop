@@ -17,9 +17,9 @@ use std::{
 };
 
 pub const USAGE: &str = "\
-Usage: shelf-books [COMMAND]
+Usage: shelf-books [COMMAND | FILE...]
 
-Without a command, the app opens.
+Without a command, the app opens. It adds the files, and shows the book if it is only one.
 
 Commands:
   import [--offline] PATH...  Add books, folders of books, a Calibre folder, or a CSV

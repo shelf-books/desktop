@@ -188,7 +188,7 @@ impl LibraryView {
     }
 
     /// Shows the details of a book that may not be among those in the middle.
-    fn open_book(
+    pub fn open_book(
         &mut self,
         item: String,
         fields: Map<String, Value>,
