@@ -31,6 +31,8 @@ use std::{borrow::Cow, error::Error, fmt, ops::Range};
 const MAX_FILE: u64 = 64 * 1024 * 1024;
 /// The start of books for newer Kindles that are encrypted.
 const PROTECTED_KINDLE: &[u8] = b"\xeaDRMION\xee";
+/// Enough of a text to see whether it is markup.
+const HEAD: usize = 4096;
 const LONGEST_WRAPPED_LINE: usize = 100;
 const QUOTE_LENGTH: usize = 32;
 
@@ -152,21 +154,59 @@ pub fn open(bytes: Vec<u8>, name: &str) -> Result<Book> {
     Ok(book)
 }
 
+/// The ending that fits the content of a file whose name is not known.
+pub fn ending(bytes: Vec<u8>) -> Result<&'static str> {
+    ensure!(!bytes.starts_with(PROTECTED_KINDLE), Protected);
+    if bytes.starts_with(b"PK") {
+        let archive = Archive::open(bytes)?;
+        let ending = archive_ending(&archive);
+        if ending == "cbz" {
+            pages::open_comic(archive)?;
+        }
+        return Ok(ending);
+    }
+    if pdf::is_pdf(&bytes) {
+        return Ok("pdf");
+    }
+    if mobi::is_mobi(&bytes) {
+        return Ok("mobi");
+    }
+
+    let head = decode(&bytes[..bytes.len().min(HEAD)], guess_encoding).to_lowercase();
+    let is_text = !head.contains('\0') && !head.starts_with("{\\rtf");
+    ensure!(is_text, "Shelf cannot read this kind of file");
+    Ok(if head.contains("<fictionbook") {
+        "fb2"
+    } else if head.contains("<html") || head.contains("<!doctype html") {
+        "html"
+    } else {
+        "txt"
+    })
+}
+
+fn archive_ending(archive: &Archive) -> &'static str {
+    let has = |end: &str| archive.names().any(|name| name.ends_with(end));
+    if has("META-INF/container.xml") || has(".opf") {
+        "epub"
+    } else if archive.size(docx::DOCUMENT).is_some() {
+        "docx"
+    } else if has(".fb2") {
+        "fb2.zip"
+    } else {
+        "cbz"
+    }
+}
+
 fn open_archive(archive: Archive) -> Result<Book> {
-    let find = |end: &str| archive.names().find(|name| name.ends_with(end));
-    if find("META-INF/container.xml")
-        .or_else(|| find(".opf"))
-        .is_some()
-    {
-        return epub::open(archive);
+    match archive_ending(&archive) {
+        "epub" => epub::open(archive),
+        "docx" => docx::open(archive),
+        "fb2.zip" => {
+            let path = archive.names().find(|name| name.ends_with(".fb2"));
+            fiction_book::open(&archive.text(&path.context("No book")?)?)
+        }
+        _ => pages::open_comic(archive),
     }
-    if archive.size(docx::DOCUMENT).is_some() {
-        return docx::open(archive);
-    }
-    if let Some(path) = find(".fb2") {
-        return fiction_book::open(&archive.text(&path)?);
-    }
-    pages::open_comic(archive)
 }
 
 fn open_text(bytes: &[u8]) -> Book {
