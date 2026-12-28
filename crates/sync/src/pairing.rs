@@ -128,23 +128,27 @@ impl Inner {
         cancel: &CancellationToken,
     ) -> Result<()> {
         let libraries = choose(&guest.name);
-        ensure!(!cancel.is_cancelled(), Error::Cancelled);
+        let refusal = if cancel.is_cancelled() {
+            Some(Error::Cancelled)
+        } else if guest.connection.close_reason().is_some() {
+            // Otherwise a phone that gave up would stay in the list of devices.
+            Some(Error::Offline)
+        } else {
+            libraries.is_empty().then_some(Error::Refused)
+        };
 
-        // Otherwise a phone that gave up meanwhile would stay in the list of devices.
-        let is_gone = guest.connection.close_reason().is_some();
-        ensure!(!is_gone, Error::Offline);
-
-        let is_refused = libraries.is_empty();
         let id = guest.id.to_string();
-        if !is_refused {
+        if refusal.is_none() {
             self.devices.add(&id, &guest.name, &libraries, false)?;
             send_message(&mut guest.send, &Libraries { libraries }).await?;
         }
 
         // Closing here could lose the answer, so the phone closes once it has it.
-        guest.send.finish()?;
+        guest.send.finish().ok();
         let _ = timeout(ANSWER, guest.connection.closed()).await;
-        ensure!(!is_refused, Error::Refused);
+        if let Some(refusal) = refusal {
+            bail!(refusal);
+        }
         self.stay_connected(&id)
     }
 
