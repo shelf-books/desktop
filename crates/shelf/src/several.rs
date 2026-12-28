@@ -8,6 +8,7 @@ use crate::{
     field::{Field, FieldEvent},
     filters::Menu,
     library_view::{LibraryView, Message},
+    settings::text_button,
     texts::TEXTS,
     theme::{GAP, SERIF, Theme, icon},
 };
@@ -226,6 +227,12 @@ impl LibraryView {
         let close = theme
             .icon_button("close", TEXTS.close, icon!("x"), false)
             .on_click(cx.listener(|view, _, window, cx| view.close_details(window, cx)));
+        let compare = self.can_compare().then(|| {
+            let compare = text_button(theme, "compare", TEXTS.compare);
+            let compare = compare
+                .on_click(cx.listener(|view, _, window, cx| view.compare(window, cx)));
+            div().pt_2().flex().justify_center().child(compare)
+        });
         let shelf = same(self.selected_books().map(|book| book.shelf.as_str()));
         let rating = same(self.selected_books().map(|book| book.rating));
         let heading = div()
@@ -249,7 +256,7 @@ impl LibraryView {
                 .child(TEXTS.remove)
         });
         let add = (!is_own).then(|| {
-            let add = theme.main_button("add", TEXTS.add_book);
+            let add = theme.main_button("add", self.add_label());
             add.on_click(cx.listener(|view, _, window, cx| {
                 view.change(json!({}), window, cx);
             }))
@@ -267,6 +274,7 @@ impl LibraryView {
             .py_5()
             .child(div().mr(px(-8.0)).flex().justify_end().child(close))
             .child(heading.child(title))
+            .children(compare)
             .child(shelf_buttons(shelf.unwrap_or_default(), theme, cx))
             .child(star_buttons(rating, theme, cx))
             .child(div().pt_4().children(inputs))
@@ -346,7 +354,7 @@ impl LibraryView {
             ),
             (
                 !is_own,
-                TEXTS.add_book,
+                self.add_label(),
                 icon!("plus"),
                 |view, window, cx| {
                     view.change(json!({}), window, cx);
@@ -357,6 +365,26 @@ impl LibraryView {
                 TEXTS.dismiss,
                 icon!("thumbs-down"),
                 Self::dismiss,
+            ),
+        ];
+        let care = [
+            (
+                is_own && self.can_compare(),
+                TEXTS.compare,
+                icon!("copy"),
+                Self::compare as Do,
+            ),
+            (
+                is_own && self.has_unknown_chosen(),
+                TEXTS.recognise,
+                icon!("search"),
+                Self::recognise,
+            ),
+            (
+                is_own && self.is_lent(),
+                TEXTS.given_back,
+                icon!("undo-2"),
+                Self::give_back,
             ),
         ];
         let last = [(is_own, TEXTS.remove, icon!("trash"), Self::remove as Do)];
@@ -393,6 +421,7 @@ impl LibraryView {
         actions.extend(shelves);
         actions.push(stars.into_any_element());
         actions.extend(is_own.then(line));
+        actions.extend(care.into_iter().filter_map(shown));
         actions.extend(last.into_iter().filter_map(shown));
         actions
     }

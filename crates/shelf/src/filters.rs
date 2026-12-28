@@ -198,6 +198,7 @@ impl LibraryView {
         let page = self.visit.page().map(|(kind, _)| kind);
         let kinds: &[Kind] = match self.visit.is_catalogue() {
             true if page == Some(Kind::Series) || self.visit.is_for_you() => &[],
+            _ if self.visit.is_removed() => &[],
             true => &[Kind::Category, Kind::Tag, Kind::Language, Kind::Decade],
             false => &Kind::FILTERS,
         };
@@ -269,6 +270,7 @@ impl LibraryView {
             .is_some_and(|it| it.query == query && it.filter == self.visit.filter);
         let is_part = has_filter || !query.is_empty();
         let can_save = is_part && !is_saved && !self.visit.is_catalogue();
+        let can_save = can_save && !self.visit.is_removed();
         let save = can_save.then(|| {
             theme
                 .button("save as list", TEXTS.save_as_list, false)
@@ -282,7 +284,6 @@ impl LibraryView {
                 }))
                 .child(TEXTS.save_as_list)
         });
-        let is_series = matches!(self.visit.page(), Some((Kind::Series, _)));
         let is_index = self.visit.index().is_some();
         let filter = (!is_index && !self.filter_kinds().is_empty()).then(|| {
             let is_open = matches!(self.menu.open, Some(Menu::Kinds | Menu::Filter(_)));
@@ -297,7 +298,8 @@ impl LibraryView {
                 cx,
             )
         });
-        let has_sort = !is_index && !is_series && !self.visit.is_for_you();
+        let has_sort =
+            !is_index && !self.visit.has_own_order() && !self.visit.is_for_you();
         let sort = has_sort.then(|| {
             let is_open = self.menu.open == Some(Menu::Sort);
             let button =

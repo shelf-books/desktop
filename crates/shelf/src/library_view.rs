@@ -3,6 +3,7 @@
 
 use crate::{
     books::{Layout, Picture},
+    care::{CARE, Comparison, TWICE},
     catalogue::CATALOGUE,
     covers::Covers,
     details::{Details, LARGE_COVER_WIDTH},
@@ -257,6 +258,7 @@ pub struct LibraryView {
     pub details: Option<Details>,
     /// Whether the details have the whole middle.
     pub is_book_open: bool,
+    pub compared: Option<Comparison>,
     /// A suggested book that is not in the library.
     pub offered: Option<(String, Map<String, Value>)>,
     /// Asks the catalogue about the books of the library.
@@ -355,6 +357,7 @@ impl LibraryView {
             chosen_at: Point::default(),
             details: None,
             is_book_open: false,
+            compared: None,
             offered: None,
             learning: None,
             learned: 0,
@@ -605,9 +608,9 @@ impl LibraryView {
         let asked = covers.clone().filter(|_| visit.is_catalogue());
         let is_slow = asked.as_ref().is_some_and(|it| !it.catalogue.is_offline());
         let librarian = self.librarian.clone();
-        let is_series = matches!(visit.page(), Some((Kind::Series, _)));
-        let is_grouped = self.is_grouped && !visit.is_catalogue() && !is_series;
-        let order = self.sort.order;
+        let is_grouped =
+            self.is_grouped && !visit.is_catalogue() && !visit.has_own_order();
+        let own_sort = self.sort;
         self.searching = cx.spawn(async move |view, cx| {
             if is_slow {
                 cx.background_executor().timer(TYPING_PAUSE).await;
@@ -616,6 +619,14 @@ impl LibraryView {
                 true => librarian.ask(|library| library.own_books()).await,
                 false => Ok(Vec::new()),
             };
+            let removed = match visit.is_removed() {
+                true => {
+                    let read =
+                        move |library: &mut Library| library.removed_books(own_sort);
+                    Some(librarian.ask(read).await)
+                }
+                false => None,
+            };
             let search = async move {
                 let found = match asked {
                     Some(covers) if visit.is_for_you() => match own {
@@ -623,7 +634,11 @@ impl LibraryView {
                         Err(error) => error.into(),
                     },
                     Some(covers) => visit.browse(&covers, &shelf, &query, sort),
-                    None => visit.find(shelf, &query),
+                    None => match removed {
+                        Some(Ok(removed)) => visit.find(removed.into(), &query),
+                        Some(Err(error)) => error.into(),
+                        None => visit.find(shelf, &query),
+                    },
                 };
                 let books = &found.shelf.books;
                 let is_chosen =
@@ -631,7 +646,7 @@ impl LibraryView {
                 let place = found.shown.iter().position(is_chosen);
                 let shown = found.shown.iter().map(|&book| &books[book]);
                 let groups = match is_grouped {
-                    true => group(shown, order),
+                    true => group(shown, own_sort.order),
                     false => Vec::new(),
                 };
                 (found, place, groups)
@@ -726,6 +741,9 @@ impl LibraryView {
 
     /// Reads the chosen book, or shows all about it if it has no file.
     pub fn open_chosen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.visit.place == TWICE {
+            return self.compare(window, cx);
+        }
         let book = self.place.and_then(|place| self.shown.get(place));
         if book.is_some_and(|&book| self.shelf.books[book].has_file) {
             return self.read(window, cx);
@@ -749,11 +767,22 @@ impl LibraryView {
         let Some(item) = self.chosen.clone().filter(|_| self.several.is_none()) else {
             return;
         };
-        let book = item.clone();
-        let work = move |library: &mut Library| library.store.item(&book);
-        self.ask(window, cx, work, move |view, fields, window, cx| {
-            if view.chosen.as_ref() != Some(&item) || view.several.is_some() {
+        let chosen = item.clone();
+        let work = move |library: &mut Library| {
+            // It can have become a part of another book, also on another device.
+            let item = library.current(&item)?;
+            let fields = library.store.item(&item)?;
+            let files = library.other_files(&item)?;
+            Ok((item, fields, files))
+        };
+        self.ask(window, cx, work, move |view, found, window, cx| {
+            let (item, mut fields, other_files) = found;
+            if view.chosen.as_ref() != Some(&chosen) || view.several.is_some() {
                 return;
+            }
+            if item != chosen {
+                view.chosen = Some(item.clone());
+                view.show_books(cx);
             }
             let is_new = is_unknown(&fields);
             let shown = view
@@ -763,18 +792,28 @@ impl LibraryView {
             if is_new && shown.is_some() {
                 return;
             }
-            let fields = match is_new.then(|| view.found_fields(&item)) {
+            let is_removed = view.visit.is_removed() && fields.contains_key("title");
+            if is_removed {
+                fields.remove("removed");
+            }
+            let fields = match (is_new && !is_removed).then(|| view.found_fields(&item)) {
                 Some(None) => return view.close_details(window, cx),
                 Some(Some(found)) => found,
                 None => fields,
             };
             let is_other = view.details.as_ref().is_none_or(|old| old.item != item);
             if is_other {
+                // Those that lack something are corrected one after the other.
+                let was_edited = view.details.as_ref().is_some_and(|it| it.is_edited);
                 view.drop_details(cx);
-                view.details = Some(Details::new(item, window, cx));
+                let mut details = Details::new(item, window, cx);
+                details.is_edited = was_edited && view.visit.is_care() && !is_new;
+                view.details = Some(details);
             }
             if let Some(details) = &mut view.details {
                 details.is_new = is_new;
+                details.is_removed = is_new && is_removed;
+                details.other_files = other_files;
                 let mut books = view.newest.books.iter();
                 let book = books.find(|book| book.item == details.item);
                 details.update(fields, book, cx);
@@ -925,6 +964,8 @@ impl LibraryView {
                     set.insert("added".into(), now.into());
                     set.insert("removed".into(), Value::Null);
                     set.insert("dismissed".into(), Value::Null);
+                } else if known.contains_key("removed") {
+                    set.insert("removed".into(), Value::Null);
                 }
                 set.extend(change);
                 let time = None;
@@ -945,7 +986,15 @@ impl LibraryView {
         let details = self.details.as_ref();
         match details.filter(|it| Some(&it.item) == self.chosen.as_ref()) {
             Some(details) => !details.is_new,
-            None => !self.visit.is_catalogue(),
+            None => !self.visit.is_catalogue() && !self.visit.is_removed(),
+        }
+    }
+
+    /// Of the button that puts the chosen books into the library.
+    pub fn add_label(&self) -> &'static str {
+        match self.visit.is_removed() {
+            true => TEXTS.bring_back,
+            false => TEXTS.add_book,
         }
     }
 
@@ -990,6 +1039,7 @@ impl LibraryView {
 
     fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
         self.message = None;
+        self.close_comparison(cx);
         self.save_details(window, cx);
         self.edit(window, cx, |library| library.undo().map(drop));
     }
@@ -1154,6 +1204,9 @@ impl LibraryView {
         if self.suggestions.is_open() {
             return self.suggestions.close();
         }
+        if self.close_comparison(cx) {
+            return;
+        }
         if self.details.as_ref().is_some_and(|it| it.is_edited) {
             return self.edit_details(false, window, cx);
         }
@@ -1187,7 +1240,8 @@ impl LibraryView {
             }
             return;
         }
-        if !self.books.is_focused(window) || self.is_book_open {
+        let has_page = self.is_book_open || self.compared.is_some();
+        if !self.books.is_focused(window) || has_page {
             return;
         }
         if !self.values.is_empty() {
@@ -1441,6 +1495,14 @@ impl LibraryView {
         }
 
         let middle = div().flex_1().min_w_0().h_full().flex().flex_col();
+        if let Some(compared) = &self.compared {
+            let buttons = div().flex().px(px(GAP)).pt_5();
+            let buttons = buttons.child(self.left_button(theme, cx));
+            let buttons = buttons.children(self.back_button(theme, cx));
+            let page = self.comparison(compared, theme, cx);
+            let area = area.child(middle.child(buttons).child(page));
+            return self.with_edges(area, theme, window, cx);
+        }
         let facts = self.facts();
         if self.is_book_open
             && let Some(details) = &self.details
@@ -1607,8 +1669,9 @@ fn places(shelf: &Shelf, views: &[View], lists: BTreeMap<String, String>) -> Vec
     let shelves = TEXTS.shelves();
     let shelves = shelves.map(|(field, name, _)| (field.into(), name.into()));
     let place = |(field, name): (String, String)| {
-        let is_shelf = ![CATALOGUE, FOR_YOU, NOTES, STATISTICS].contains(&&*field)
-            && !PAGES.map(Kind::name).contains(&&*field);
+        let pages = [CATALOGUE, FOR_YOU, NOTES, STATISTICS, CARE];
+        let is_shelf =
+            !pages.contains(&&*field) && !PAGES.map(Kind::name).contains(&&*field);
         let count = counts.get(&*field).copied().unwrap_or(0);
         let count = is_shelf.then_some(count);
         let (field, name) = (field.into(), name.into());
@@ -1633,12 +1696,10 @@ fn places(shelf: &Shelf, views: &[View], lists: BTreeMap<String, String>) -> Vec
         }
     });
     let notes = [(NOTES.into(), TEXTS.notes.into())];
-    let places = all
-        .chain(shelves)
-        .chain(pages)
-        .chain(notes)
-        .map(place)
-        .chain(views);
+    let care = (CARE.into(), TEXTS.kind(Kind::Care).into());
+    let care = shelf.needs_care().then_some(care);
+    let pages = pages.into_iter().chain(notes).chain(care);
+    let places = all.chain(shelves).chain(pages).map(place).chain(views);
     let places = places.chain(lists.into_iter().map(place));
     let is_shown = |it: &Place| it.count != Some(0) || !it.field.starts_with("list:");
     places.filter(is_shown).collect()

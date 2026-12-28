@@ -289,6 +289,31 @@ fn books_linked_on_the_phone_become_one() {
 }
 
 #[test]
+fn a_linked_book_takes_a_position_only_with_its_file() {
+    let position = json!({ "page": 3, "pages": 9 });
+    let own = json!({ "file": "cd", "fileType": "epub" });
+    let same = json!({ "file": "ab", "fileType": "pdf" });
+    let none = json!({});
+    for (known, is_taken) in [(own, false), (same, true), (none, true)] {
+        let mut desk = Desk::new();
+        desk.set("work:42", json!({ "title": "Own" }));
+        desk.set("work:42", known.clone());
+        let other = json!({
+            "title": "Own", "file": "ab", "fileType": "pdf", "position": position,
+        });
+        desk.set("book:5", other);
+        desk.sync(json!({ "linked": { "-5": 42 }, "removed": { "-5": i64::MAX / 2 } }));
+
+        let book = desk.item("work:42");
+        assert_eq!(desk.item("book:5")["same"], "work:42");
+        assert_eq!(book.get("position"), is_taken.then_some(&position));
+        assert_eq!(book["file"], if is_taken { "ab" } else { "cd" });
+        assert_eq!(book["fileType"], if is_taken { "pdf" } else { "epub" });
+        assert_eq!(desk.item("book:5")["position"], position);
+    }
+}
+
+#[test]
 fn pages_do_not_grow_by_syncing() {
     let mut desk = Desk::new();
     desk.set("day:2026-03-01:desk", json!({ "pages": 10 }));

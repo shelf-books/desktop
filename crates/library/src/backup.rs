@@ -100,8 +100,9 @@ impl Library {
         Store::open(&self.path, &self.device)?.restore(&copy)?;
         self.store = Store::open(&self.path, &self.device)?;
         self.undo.clear();
-        // What was added after the backup is new again.
-        self.files.execute("DELETE FROM seen", [])?;
+        // What was added after the backup is new again, and books can have other files.
+        self.files
+            .execute_batch("DELETE FROM seen; DELETE FROM uncovered;")?;
         Ok(())
     }
 

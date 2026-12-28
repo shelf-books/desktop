@@ -28,6 +28,7 @@ macro_rules! icon {
 }
 
 mod books;
+mod care;
 mod catalogue;
 mod command;
 mod covers;

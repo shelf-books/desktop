@@ -4,6 +4,7 @@
 //! The books in the middle of the window, as covers or as a table.
 
 use crate::{
+    care::{LENT, lent_text},
     catalogue::CATALOGUE,
     covers::RATIO,
     details::date_text,
@@ -75,10 +76,11 @@ pub enum Column {
     Lists,
     Added,
     Finished,
+    Lent,
 }
 
 impl Column {
-    pub const ALL: [Column; 14] = [
+    pub const ALL: [Column; 15] = [
         Column::Title,
         Column::Author,
         Column::Series,
@@ -93,6 +95,7 @@ impl Column {
         Column::Lists,
         Column::Added,
         Column::Finished,
+        Column::Lent,
     ];
 
     pub fn name(self) -> &'static str {
@@ -111,6 +114,7 @@ impl Column {
             Column::Lists => TEXTS.lists,
             Column::Added => TEXTS.added,
             Column::Finished => TEXTS.finished,
+            Column::Lent => TEXTS.lent_to,
         }
     }
 
@@ -127,7 +131,11 @@ impl Column {
             Column::Pages => Order::Pages,
             Column::Added => Order::Added,
             Column::Finished => Order::Finished,
-            Column::Categories | Column::Tags | Column::Description | Column::Lists => {
+            Column::Categories
+            | Column::Tags
+            | Column::Description
+            | Column::Lists
+            | Column::Lent => {
                 return None;
             }
         })
@@ -239,7 +247,7 @@ impl LibraryView {
         if self.visit.is_for_you() && self.search.read(cx).text().is_empty() {
             return middle.child(TEXTS.no_suggestions);
         }
-        if self.visit.is_catalogue() {
+        if self.visit.is_catalogue() || self.visit.is_care() {
             return middle.child(TEXTS.nothing);
         }
 
@@ -351,6 +359,7 @@ impl LibraryView {
         let author = div().text_xs().line_height(px(20.0)).truncate();
         let is_series = matches!(self.visit.page(), Some((Kind::Series, _)));
         let below = match is_series && book.volume > 0 {
+            _ if self.visit.place == LENT => lent_text(book).to_string(),
             true => format!("{} {}", TEXTS.volume, book.volume),
             false => book.author.clone(),
         };
@@ -377,7 +386,7 @@ impl LibraryView {
         div()
             .id(place)
             .role(Role::ListBoxOption)
-            .aria_label(format!("{}, {}", book.title, book.author))
+            .aria_label(format!("{}, {below}", book.title))
             .aria_position_in_set(place + 1)
             .aria_size_of_set(self.shown.len())
             .aria_selected(is_chosen)
@@ -569,7 +578,7 @@ impl LibraryView {
         })
     }
 
-    fn cell(&self, column: Column, book: &Book) -> SharedString {
+    pub fn cell(&self, column: Column, book: &Book) -> SharedString {
         let number = |number: i64| match number > 0 {
             true => number.to_string().into(),
             false => SharedString::default(),
@@ -607,6 +616,7 @@ impl LibraryView {
                 let lists: Vec<_> = lists.map(|it| it.name.as_ref()).collect();
                 lists.join(", ").into()
             }
+            Column::Lent => lent_text(book),
             Column::Added if book.added > 0 => date_text(book.added).into(),
             Column::Finished if book.finished > 0 => date_text(book.finished).into(),
             Column::Added | Column::Finished => SharedString::default(),

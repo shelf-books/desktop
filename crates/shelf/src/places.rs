@@ -6,6 +6,7 @@
 
 use crate::{
     books::Layout,
+    care::{CARE, LENT, REMOVED, TWICE},
     catalogue::CATALOGUE,
     covers::Covers,
     library_view::{LibraryView, Message},
@@ -94,8 +95,26 @@ impl Visit {
         self.place == FOR_YOU
     }
 
+    /// Whether it shows books because they need care.
+    pub fn is_care(&self) -> bool {
+        matches!(self.page(), Some((Kind::Care, _)))
+    }
+
+    pub fn is_removed(&self) -> bool {
+        self.place == REMOVED
+    }
+
+    /// Whether the order the user chose does not count here.
+    pub fn has_own_order(&self) -> bool {
+        let is_series = matches!(self.page(), Some((Kind::Series, _)));
+        is_series || [TWICE, LENT].contains(&&*self.place)
+    }
+
     /// The kind of which all values are shown.
     pub fn index(&self) -> Option<Kind> {
+        if self.place == CARE {
+            return Some(Kind::Care);
+        }
         PAGES.into_iter().find(|kind| kind.name() == &*self.place)
     }
 
@@ -121,7 +140,10 @@ impl Visit {
             None => query,
         });
         if let Some(kind) = self.index() {
-            let values = shelf.values(kind, &shown);
+            let values = match kind {
+                Kind::Care => shelf.care(),
+                _ => shelf.values(kind, &shown),
+            };
             let names = shelf.named(query, usize::MAX);
             let is_found = |it: &Entry| {
                 let label = label(kind, &it.label).to_lowercase();
@@ -142,10 +164,20 @@ impl Visit {
 
         shown.retain(|&book| {
             let book = &shelf.books[book];
-            book.is_on(&self.place) && matches(book, &self.filter)
+            (self.is_removed() || book.is_on(&self.place)) && matches(book, &self.filter)
         });
-        if matches!(self.page(), Some((Kind::Series, _))) {
-            shown.sort_by_key(|&book| shelf.books[book].volume);
+        match self.page() {
+            Some((Kind::Series, _)) => {
+                shown.sort_by_key(|&book| shelf.books[book].volume);
+            }
+            _ if self.place == TWICE => {
+                shown.sort_by_key(|&book| shelf.books[book].twin);
+            }
+            // Those that are away for the longest time first.
+            _ if self.place == LENT => {
+                shown.sort_by_key(|&book| shelf.books[book].lent_on);
+            }
+            _ => {}
         }
         Shown {
             shelf,
@@ -223,6 +255,7 @@ pub fn label(kind: Kind, label: &str) -> SharedString {
         }
         Kind::Finished => period_name(label).into(),
         Kind::Reading => format!("{}: {}", TEXTS.read, period_name(label)).into(),
+        Kind::Care => TEXTS.care(label),
         Kind::Rating => "★"
             .repeat(label.parse::<usize>().unwrap_or(0).min(5))
             .into(),
@@ -247,6 +280,7 @@ impl LibraryView {
     pub fn go(&mut self, visit: Visit, cx: &mut Context<Self>) {
         self.leave_settings(cx);
         self.is_book_open = false;
+        self.close_comparison(cx);
         if visit != self.visit {
             let mut earlier = std::mem::replace(&mut self.visit, visit);
             earlier.query = self.search.read(cx).text().to_owned().into();
@@ -320,6 +354,9 @@ impl LibraryView {
 
     pub fn back(&mut self, _: &Back, _: &mut Window, cx: &mut Context<Self>) {
         if self.reader.is_some() {
+            return;
+        }
+        if self.close_comparison(cx) {
             return;
         }
         if self.is_book_open {
@@ -412,7 +449,9 @@ impl LibraryView {
 
     /// Below the heading of a page: what is known about it, and whose books to show.
     pub fn page_head(&self, theme: Theme, cx: &Context<Self>) -> Option<Div> {
-        if self.visit.page().is_none() && self.visit.index().is_none() {
+        let is_care = self.visit.is_care() || self.visit.place == CARE;
+        let has_head = self.visit.page().is_some() || self.visit.index().is_some();
+        if is_care || !has_head {
             return None;
         }
         let whole = [
@@ -690,7 +729,8 @@ impl LibraryView {
     }
 
     pub fn back_button(&self, theme: Theme, cx: &Context<Self>) -> Option<Stateful<Div>> {
-        if self.earlier.is_empty() && !self.is_book_open {
+        let has_page = self.is_book_open || self.compared.is_some();
+        if self.earlier.is_empty() && !has_page {
             return None;
         }
         let button = theme.icon_button("back", TEXTS.back, icon!("arrow-left"), false);
@@ -776,6 +816,7 @@ pub fn picture(kind: Kind) -> &'static [u8] {
         Kind::Shelf => icon!("bookmark"),
         Kind::Length => icon!("book-open"),
         Kind::Finished | Kind::Reading => icon!("circle-check"),
+        Kind::Care => icon!("eye"),
         Kind::Tag | Kind::Decade => icon!("tag"),
     }
 }

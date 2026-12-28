@@ -11,7 +11,7 @@ use rusqlite::Connection;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     fs,
     path::{Path, PathBuf},
     time::Instant,
@@ -127,7 +127,7 @@ fn hides_removed_and_merged_books() {
         json!({ "book": "book:3", "text": "x" }),
     );
     set(&mut library, "work:1", json!({ "removed": true }));
-    library.merge("book:3", "work:2").unwrap();
+    library.merge(&["book:3".into()], "work:2").unwrap();
 
     assert_eq!(titles(&library, ""), ["Two"]);
     let two = library.store.item("work:2").unwrap();
@@ -494,12 +494,14 @@ fn file_and_type_come_from_the_same_file() {
     assert_eq!(of_page[1], "html");
 
     set(&mut library, "work:1", json!({ "title": "Momo" }));
-    library.merge(&second, "work:1").unwrap();
+    library
+        .merge(std::slice::from_ref(&second), "work:1")
+        .unwrap();
     assert_eq!(types(&library, "work:1"), of_page);
 
     set(&mut library, &first, json!({ "fileType": null }));
     let hash = field(&library, &first, "file");
-    library.merge("work:1", &first).unwrap();
+    library.merge(&["work:1".into()], &first).unwrap();
     assert_eq!(types(&library, &first), [hash.clone(), Value::Null]);
     add(&mut library, &page);
     assert_eq!(types(&library, &first), [hash, Value::Null]);
@@ -1387,4 +1389,309 @@ fn keeps_the_last_ten_backups_and_one_of_each_month_before() {
     assert_eq!(days[10..], ["2020-02-02", "2020-01-20"]);
     assert_eq!(left.len(), 13, "those of other computers stay");
     assert!(backups.join("My 2020-01-01.db").exists());
+}
+
+fn twins(library: &Library) -> Vec<Vec<String>> {
+    let shelf = library.shelf(Order::Added).unwrap();
+    let mut twins = BTreeMap::<_, Vec<_>>::new();
+    for book in shelf.books.into_iter().filter(|book| book.twin > 0) {
+        twins.entry(book.twin).or_default().push(book.item);
+    }
+    let mut twins: Vec<_> = twins.into_values().collect();
+    twins.iter_mut().for_each(|it| it.sort());
+    twins.sort();
+    twins
+}
+
+#[test]
+fn finds_books_that_are_there_twice() {
+    let (_folder, mut library) = new_library();
+    let books = [
+        (
+            "book:1",
+            json!({ "title": "Momo", "author": "Ende, Michael" }),
+        ),
+        (
+            "work:1",
+            json!({ "title": "MOMO!", "author": "Michael Ende" }),
+        ),
+        (
+            "work:2",
+            json!({ "title": "Momo", "author": "Jonas Weber" }),
+        ),
+        (
+            "work:3",
+            json!({ "title": "Dune (Dune, #1)", "isbn": "0441172717" }),
+        ),
+        (
+            "work:4",
+            json!({ "title": "Der Wüstenplanet", "isbn": "9780441172719" }),
+        ),
+        (
+            "work:5",
+            json!({ "title": "Dune", "volume": 1, "series": "Dune" }),
+        ),
+        (
+            "work:6",
+            json!({ "title": "Saga", "volume": 1, "series": "Saga" }),
+        ),
+        (
+            "work:7",
+            json!({ "title": "Saga", "volume": 2, "series": "Saga" }),
+        ),
+        ("work:8", json!({ "title": "Emma", "language": "en" })),
+        ("work:9", json!({ "title": "Emma", "language": "de" })),
+        ("book:5", json!({ "title": "One", "file": "ab" })),
+        ("book:6", json!({ "title": "Two", "file": "ab" })),
+        ("book:7", json!({ "title": "???" })),
+        ("book:8", json!({ "title": "!!!" })),
+    ];
+    for (item, fields) in books {
+        set(&mut library, item, fields);
+    }
+    let expected = [
+        vec!["book:1", "work:1"],
+        vec!["book:5", "book:6"],
+        vec!["work:3", "work:4", "work:5"],
+    ];
+    assert_eq!(twins(&library), expected);
+
+    library.merge(&["book:1".into()], "work:1").unwrap();
+    set(&mut library, "book:5", json!({ "removed": true }));
+    assert_eq!(twins(&library), expected[2..]);
+}
+
+#[test]
+fn merging_loses_nothing_and_is_one_step() {
+    let (_folder, mut library) = new_library();
+    let day = 24 * 60 * 60 * 1000;
+    let kept = json!({
+        "title": "Momo", "added": 9, "shelf": "Read", "started": day, "notes": "mine",
+        "finished": 2 * day, "file": "ab", "fileType": "epub", "rating": 4,
+        "list:a": "A", "coverUrl": "https://shlf.bid/a", "lentTo": "Kim", "lentOn": 9,
+    });
+    let second = json!({
+        "title": "Momo!", "added": 5, "shelf": "Read", "started": 5 * day,
+        "finished": 7 * day, "file": "cd", "fileType": "pdf", "position": { "page": 3 },
+        "notes": "yours", "list:b": "B", "lentTo": "Ada", "lentOn": 8, "cover": "ef",
+        "rating": 2, "review": "good", "dismissed": true,
+    });
+    let third = json!({ "title": "Momo", "notes": "min", "shelf": "Want", "isbn": "1",
+        "lentTo": "Kim" });
+    let books = [("work:1", &kept), ("book:2", &second), ("book:3", &third)];
+    for (item, fields) in books {
+        set(&mut library, item, fields.clone());
+    }
+    set(&mut library, "highlight:a", json!({ "book": "book:2" }));
+
+    let others = ["book:2".to_owned(), "book:3".to_owned()];
+    library.merge(&others, "work:1").unwrap();
+
+    let mut expected = kept.clone();
+    let taken = json!({
+        "added": 5, "notes": "mine\n\nyours", "list:b": "B", "lentTo": "Kim, Ada",
+        "lentOn": 8, "review": "good", "isbn": "1",
+        format!("read:{}", 7 * day): 5 * day,
+    });
+    let expected_fields = expected.as_object_mut().unwrap();
+    expected_fields.extend(taken.as_object().unwrap().clone());
+    let merged = Value::from(library.store.item("work:1").unwrap());
+    assert_eq!(merged, expected);
+    assert_eq!(titles(&library, ""), ["Momo"]);
+    assert_eq!(library.marks("highlight", "work:1").unwrap().len(), 1);
+    assert_eq!(library.current("book:2").unwrap(), "work:1");
+    let notes = library.notes("").unwrap().into_iter().map(|it| it.note);
+    let mut notes: Vec<_> = notes.filter(|it| !it.is_empty()).collect();
+    notes.sort();
+    assert_eq!(notes, ["good", "mine\n\nyours"]);
+
+    let files = library.other_files("work:1").unwrap();
+    assert_eq!(files, [("book:2".to_owned(), "pdf".to_owned())]);
+    let of_file = |library: &Library, item| {
+        let book = library.store.item(item).unwrap();
+        ["file", "fileType", "position"].map(|name| book.get(name).cloned())
+    };
+    let epub = [Some(json!("ab")), Some(json!("epub")), None];
+    let page = json!({ "page": 3 });
+    let pdf = [Some(json!("cd")), Some(json!("pdf")), Some(page)];
+    for (own, other) in [(&pdf, &epub), (&epub, &pdf)] {
+        library.swap_files("work:1", "book:2").unwrap();
+        assert_eq!(of_file(&library, "work:1"), *own);
+        assert_eq!(of_file(&library, "book:2"), *other);
+    }
+
+    library.undo().unwrap();
+    library.undo().unwrap();
+    library.undo().unwrap();
+    for (item, fields) in books {
+        assert_eq!(&Value::from(library.store.item(item).unwrap()), fields);
+    }
+    assert_eq!(titles(&library, "").len(), 3);
+}
+
+#[test]
+fn a_wanted_book_takes_how_far_the_other_was_read() {
+    let (_folder, mut library) = new_library();
+    set(
+        &mut library,
+        "work:1",
+        json!({ "title": "Momo", "shelf": "Want" }),
+    );
+    let read = json!({ "title": "Momo", "shelf": "Read", "started": 5, "finished": 9 });
+    set(&mut library, "book:2", read.clone());
+    library.merge(&["book:2".into()], "work:1").unwrap();
+    assert_eq!(Value::from(library.store.item("work:1").unwrap()), read);
+}
+
+#[test]
+fn a_position_stays_with_its_file() {
+    let read = |file: &str, page: i64| {
+        json!({ "title": "Momo", "file": file, "fileType": "pdf",
+            "position": { "page": page } })
+    };
+    let wanted = json!({ "title": "Momo", "position": { "page": 1 } });
+    let unread = json!({ "title": "Momo", "file": "ab", "fileType": "pdf" });
+    let cases = [
+        (wanted, read("ab", 7), "ab", 7),
+        (unread, read("ab", 7), "ab", 7),
+        (read("ab", 2), read("ab", 7), "ab", 2),
+        (read("ab", 2), read("cd", 7), "ab", 2),
+    ];
+    for (known, other, file, page) in cases {
+        let (_folder, mut library) = new_library();
+        set(&mut library, "work:1", known);
+        set(&mut library, "book:2", other);
+        library.merge(&["book:2".into()], "work:1").unwrap();
+        assert_eq!(field(&library, "work:1", "file"), file);
+        assert_eq!(field(&library, "work:1", "position")["page"], page);
+    }
+}
+
+#[test]
+fn says_which_books_need_care_and_which_were_removed() {
+    let (folder, mut library) = new_library();
+    set(
+        &mut library,
+        "work:1",
+        json!({ "title": "One", "author": "A", "file": "ab" }),
+    );
+    assert!(!library.shelf(Order::Added).unwrap().needs_care());
+
+    let bare = add(&mut library, &write(&folder, "in/Bare.txt", "text"));
+    set(
+        &mut library,
+        "work:2",
+        json!({ "title": "Two", "author": "B" }),
+    );
+    set(
+        &mut library,
+        "work:2",
+        json!({ "lentTo": "Kim", "lentOn": 7 }),
+    );
+    set(
+        &mut library,
+        "work:3",
+        json!({ "title": "Gone", "removed": true }),
+    );
+    let shelf = library.shelf(Order::Added).unwrap();
+    let care = shelf.care().into_iter();
+    let care: Vec<_> = care.map(|it| (it.value, it.count)).collect();
+    let expected = [
+        ("lent", 1),
+        ("unknown", 1),
+        ("author", 1),
+        ("cover", 1),
+        ("file", 1),
+        ("removed", 1),
+    ];
+    assert_eq!(care, expected.map(|(name, count)| (name.into(), count)));
+    let of_bare = shelf.books.iter().find(|book| book.item == bare).unwrap();
+    assert!(of_bare.is_on("care:cover") && !of_bare.is_on("care:file"));
+
+    drop(library);
+    let library = open(&folder);
+    let removed = library.removed_books(Order::Added).unwrap();
+    assert_eq!(removed.books.len(), 1);
+    assert_eq!(removed.books[0].title, "Gone");
+}
+
+#[test]
+fn recognises_a_corrected_book_later() {
+    let (folder, mut library) = new_library();
+    let item = add(&mut library, &write(&folder, "in/Mono.txt", "text"));
+    set(
+        &mut library,
+        &item,
+        json!({ "title": "Momo", "notes": "n" }),
+    );
+    let find = |_: &str, title: &str, _: &str| {
+        found(7, title, "Michael Ende").filter(|_| title == "Momo")
+    };
+    let items = [item.clone(), "work:9".into()];
+    assert_eq!(library.recognise(&items, &nothing).unwrap(), 0);
+    assert_eq!(library.recognise(&items, &find).unwrap(), 1);
+    assert_eq!(library.current(&item).unwrap(), "work:7");
+    assert_eq!(field(&library, "work:7", "author"), "Michael Ende");
+    assert_eq!(field(&library, "work:7", "notes"), "n");
+    assert!(library.file("work:7").unwrap().is_some());
+
+    library.undo().unwrap();
+    let shelf = library.shelf(Order::Added).unwrap();
+    assert_eq!(shelf.books.len(), 1);
+    assert_eq!(shelf.books[0].item, item);
+}
+
+#[test]
+fn a_watched_folder_knows_merged_and_removed_books() {
+    let (folder, mut library) = new_library();
+    let other = STORY.replace("Once", "Twice");
+    let kept = add(&mut library, &write(&folder, "in/momo.fb2", STORY));
+    let merged = add(&mut library, &write(&folder, "in/other.fb2", &other));
+    library.merge(std::slice::from_ref(&merged), &kept).unwrap();
+    let before = library.export_json().unwrap();
+
+    let watched = folder.path().join("watched");
+    let mut watch = Watch::default();
+    write(&folder, "watched/copy.fb2", &other);
+    assert_eq!(look(&mut library, &watched, &mut watch), 0);
+    assert_eq!(library.export_json().unwrap(), before);
+    assert!(
+        library.undo().unwrap(),
+        "the merging is still the last step"
+    );
+    assert_eq!(titles(&library, "").len(), 2);
+
+    library.merge(&[merged], &kept).unwrap();
+    set(&mut library, &kept, json!({ "removed": true }));
+    write(&folder, "watched/again.fb2", STORY);
+    write(&folder, "watched/other.fb2", &other);
+    assert_eq!(look(&mut library, &watched, &mut watch), 0);
+    assert_eq!(titles(&library, ""), [""; 0]);
+    let removed = library.removed_books(Order::Added).unwrap();
+    assert_eq!(removed.books.len(), 1);
+}
+
+#[test]
+fn a_backup_has_merged_and_removed_books() {
+    let (folder, mut library) = new_library();
+    let backups = backup_folder(&folder);
+    let gone = json!({ "title": "Gone", "removed": true });
+    set(&mut library, "work:3", gone);
+    for (item, file) in [("work:1", "ab"), ("work:2", "cd")] {
+        let book = json!({ "title": "Momo", "file": file, "fileType": "epub" });
+        set(&mut library, item, book);
+    }
+    library.merge(&["work:2".into()], "work:1").unwrap();
+    library.back_up(&backups).unwrap();
+    library.undo().unwrap();
+    library.note_cover("work:1", false).unwrap();
+    assert_eq!(titles(&library, ""), ["Momo", "Momo"]);
+
+    let backup = library.backups(&backups).unwrap().remove(0);
+    restore(&mut library, &backup.path, &backups).unwrap();
+    let shelf = library.shelf(Order::Added).unwrap();
+    assert_eq!((shelf.books.len(), shelf.removed), (1, 1));
+    assert!(shelf.books[0].has_cover, "it can have had another file");
+    library.swap_files("work:1", "work:2").unwrap();
+    assert_eq!(field(&library, "work:1", "file"), "cd");
 }

@@ -9,7 +9,7 @@ use image::{
     DynamicImage, Frame, ImageFormat, ImageReader, RgbaImage, codecs::jpeg::JpegEncoder,
     imageops::FilterType,
 };
-use library::{Catalogue, Library, replace_file};
+use library::{Catalogue, Cover, Library, NoCover, replace_file};
 use std::{
     fs,
     hash::{DefaultHasher, Hash, Hasher},
@@ -58,7 +58,11 @@ impl Covers {
         let path = self.kept.join(self.name(item, language)?);
         let kept = fs::read(&path).ok().and_then(|bytes| decode(&bytes).ok());
         let cover = match kept {
-            Some(cover) => cover,
+            Some(cover) => {
+                // It can have had another file since, for example before `undo`.
+                _ = self.lock().note_cover(item, true);
+                cover
+            }
             None => {
                 let cover = self.find(item, language)?;
                 let mut bytes = Vec::new();
@@ -100,10 +104,24 @@ impl Covers {
 
     fn find(&self, item: &str, language: &str) -> Result<DynamicImage> {
         let covers = self.lock().covers(item, language)?;
-        let cover = covers
-            .iter()
-            .find_map(|cover| decode(&cover.load(&self.catalogue).ok()?).ok())
-            .context("no cover")?;
+        // Not if it only could not be loaded.
+        let mut has_none = true;
+        let load = |cover: &Cover| match cover.load(&self.catalogue) {
+            Ok(picture) => {
+                let picture = decode(&picture).ok();
+                has_none &= picture.is_some();
+                picture
+            }
+            Err(error) => {
+                has_none &= error.is::<NoCover>();
+                None
+            }
+        };
+        let cover = covers.iter().find_map(load);
+        if cover.is_some() || has_none {
+            self.lock().note_cover(item, cover.is_some())?;
+        }
+        let cover = cover.context("no cover")?;
         let is_large = cover.width() > KEPT_WIDTH;
         let cover = match is_large {
             true => cover.thumbnail(KEPT_WIDTH, 4 * KEPT_WIDTH),

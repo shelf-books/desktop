@@ -264,6 +264,25 @@ pub struct Texts {
     pub behind: &'static str,
     pub year_in_review: &'static str,
     pub save_picture: &'static str,
+    pub keep_an_eye: &'static str,
+    pub lent: &'static str,
+    pub twice: &'static str,
+    pub not_recognised: &'static str,
+    pub cover: &'static str,
+    pub file: &'static str,
+    pub lend: &'static str,
+    pub lent_to: &'static str,
+    pub lent_on: &'static str,
+    pub given_back: &'static str,
+    pub bring_back: &'static str,
+    pub compare: &'static str,
+    pub keep: &'static str,
+    pub compare_note: &'static str,
+    pub merged: &'static str,
+    pub use_file: &'static str,
+    pub recognise: &'static str,
+    pub searching: &'static str,
+    pub recognised: &'static str,
     pub months: [&'static str; 12],
 }
 
@@ -536,6 +555,26 @@ const ENGLISH: Texts = Texts {
     behind: "behind",
     year_in_review: "Year in review",
     save_picture: "Save as picture",
+    keep_an_eye: "Keep an eye on",
+    lent: "Lent",
+    twice: "Probably there twice",
+    not_recognised: "Not in the catalogue",
+    cover: "Cover",
+    file: "File",
+    lend: "Lend to",
+    lent_to: "Lent to",
+    lent_on: "Since",
+    given_back: "Given back",
+    bring_back: "Bring back",
+    compare: "Compare",
+    keep: "Keep this one",
+    compare_note: "The one you keep also gets the notes, highlights, lists and \
+        files of the others.",
+    merged: "The books are one now",
+    use_file: "Other file",
+    recognise: "Look up in the catalogue",
+    searching: "Searching the catalogue",
+    recognised: "found in the catalogue",
     months: [
         "January",
         "February",
@@ -830,6 +869,26 @@ const GERMAN: Texts = Texts {
     behind: "im Rückstand",
     year_in_review: "Jahresrückblick",
     save_picture: "Als Bild speichern",
+    keep_an_eye: "Im Blick",
+    lent: "Verliehen",
+    twice: "Wohl doppelt",
+    not_recognised: "Nicht im Katalog",
+    cover: "Cover",
+    file: "Datei",
+    lend: "Verleihen an",
+    lent_to: "Verliehen an",
+    lent_on: "Seit",
+    given_back: "Zurückbekommen",
+    bring_back: "Zurückholen",
+    compare: "Vergleichen",
+    keep: "Dieses behalten",
+    compare_note: "Das behaltene Buch bekommt auch Notizen, Markierungen, Listen \
+        und Dateien der anderen.",
+    merged: "Die Bücher sind jetzt eines",
+    use_file: "Andere Datei",
+    recognise: "Im Katalog nachschlagen",
+    searching: "Katalog wird durchsucht",
+    recognised: "im Katalog gefunden",
     months: [
         "Januar",
         "Februar",
@@ -934,6 +993,7 @@ impl Texts {
             Kind::Length => self.pages,
             Kind::Finished => self.finished,
             Kind::Reading => self.reading,
+            Kind::Care => self.keep_an_eye,
         }
     }
 
@@ -974,9 +1034,28 @@ impl Texts {
         }
         let column = Column::ALL.into_iter().find(|it| it.order() == Some(order));
         let name = column.map_or("", Column::name);
+        self.without_name(name)
+    }
+
+    fn without_name(&self, name: &str) -> String {
         match self.language {
             "de" => format!("{} {name}", self.missing),
             _ => format!("{} {}", self.missing, name.to_lowercase()),
+        }
+    }
+
+    /// Why a book needs care, see `Kind::Care`.
+    pub fn care(&self, reason: &str) -> SharedString {
+        match reason {
+            "lent" => self.lent.into(),
+            "twice" => self.twice.into(),
+            "unknown" => self.not_recognised.into(),
+            "removed" => self.removed.into(),
+            "author" => self.without_name(self.author).into(),
+            "cover" => self.without_name(self.cover).into(),
+            "file" => self.without_name(self.file).into(),
+            "series" => self.without_name(self.series).into(),
+            _ => reason.to_owned().into(),
         }
     }
 
