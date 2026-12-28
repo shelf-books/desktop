@@ -24,6 +24,12 @@ pub struct Details {
     pub item: String,
     pub cover: Picture,
     pub is_menu_open: bool,
+    /// In the catalogue, but not in the library.
+    pub is_new: bool,
+    /// What the catalogue knows, see `Catalogue::work`.
+    pub work: Value,
+    /// Shows the whole description and all editions.
+    pub is_work_open: bool,
     fields: Map<String, Value>,
     /// The text fields by the name of what they change.
     inputs: [(&'static str, Entity<Field>); 4],
@@ -57,6 +63,9 @@ impl Details {
             item,
             cover: Picture::Loading,
             is_menu_open: false,
+            is_new: false,
+            work: Value::Null,
+            is_work_open: false,
             fields: Map::new(),
             inputs: [
                 ("started", field(TEXTS.started, TEXTS.add_date, line, cx)),
@@ -120,9 +129,18 @@ impl Details {
         window.focus(&notes.read(cx).focus.clone(), cx);
     }
 
-    fn text(&self, name: &str) -> &str {
+    pub fn text(&self, name: &str) -> &str {
         let value = self.fields.get(name).and_then(Value::as_str);
         value.unwrap_or_default()
+    }
+
+    /// For the first change of a new book.
+    pub fn with_found(&self, set: Map<String, Value>) -> Map<String, Value> {
+        let mut all = self.fields.clone();
+        all.insert("added".into(), Timestamp::now().as_millisecond().into());
+        all.insert("removed".into(), Value::Null);
+        all.extend(set);
+        all
     }
 
     fn put_on(&self, shelf: &str) -> Value {
@@ -177,10 +195,18 @@ impl Details {
             .child(div().children(self.dates(theme)).children(added))
             .children(self.texts(theme, cx))
             .child(self.lists(theme, cx))
+            .children(self.about(theme, cx))
     }
 
-    /// None for a book without a file.
+    /// Adds a new book. None for a book without a file.
     fn read_button(&self, theme: Theme, cx: &Context<LibraryView>) -> Option<Div> {
+        if self.is_new {
+            let add = theme.main_button("add", TEXTS.add_book);
+            let add = add.on_click(cx.listener(|view, _, window, cx| {
+                view.change(json!({}), window, cx);
+            }));
+            return Some(div().pt_5().flex().justify_center().child(add));
+        }
         self.fields.get("file")?;
         let part = self.fields.get("position").and_then(|it| it.get("part"));
         let label = match part.and_then(Value::as_f64) {
@@ -234,7 +260,7 @@ impl Details {
             .mr(px(-8.0))
             .flex()
             .justify_end()
-            .child(more)
+            .when(!self.is_new, |it| it.child(more))
             .children(menu.map(deferred))
             .child(close)
     }
@@ -361,8 +387,12 @@ fn quiet(input: Entity<Field>) -> Div {
 }
 
 pub fn labelled(theme: Theme, label: &'static str, value: impl IntoElement) -> Div {
-    let label = div().w(px(104.0)).text_color(theme.muted).child(label);
-    let value = div().flex_1().child(value);
+    let label = div()
+        .w(px(104.0))
+        .flex_none()
+        .text_color(theme.muted)
+        .child(label);
+    let value = div().flex_1().min_w_0().child(value);
     div()
         .min_h(px(36.0))
         .flex()

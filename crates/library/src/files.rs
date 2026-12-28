@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 use crate::{
-    Catalogue, Fields, Found, Library,
+    Catalogue, Fields, Found, Library, author_of,
     catalogue::cover_address,
     change, fields,
     folder::{MAX_COVER, is_cover_address},
@@ -90,8 +90,8 @@ pub fn find_books(paths: &[PathBuf]) -> Vec<PathBuf> {
 }
 
 impl Library {
-    /// All covers of a book, the best first.
-    pub fn covers(&self, item: &str) -> Result<Vec<Cover>> {
+    /// All covers of a book, the best first. `language` is for a book that has none.
+    pub fn covers(&self, item: &str, language: &str) -> Result<Vec<Cover>> {
         let book = self.store.item(item)?;
         let mut covers = Vec::new();
 
@@ -105,8 +105,9 @@ impl Library {
 
         covers.extend(self.file(item)?.map(Cover::Book));
         if let Some(id) = item.strip_prefix("work:") {
-            let language = text(&book, "language").unwrap_or("en");
-            let language = language.split('-').next().unwrap_or_default();
+            let language = text(&book, "language").unwrap_or(language);
+            let language = language.split('-').next().filter(|it| !it.is_empty());
+            let language = language.unwrap_or("en");
             covers.push(Cover::Online(cover_address(id, language)));
         }
         Ok(covers)
@@ -356,7 +357,7 @@ impl Library {
             let item = follow(&known.same, &item);
             if self.fits(item, hash)? {
                 book.insert("title".into(), found.title.as_str().into());
-                book.insert("author".into(), found.author().into());
+                book.insert("author".into(), author_of(&found).into());
                 return Ok(item.into());
             }
         }

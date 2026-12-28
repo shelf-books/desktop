@@ -5,6 +5,7 @@
 
 use crate::{
     books::Picture,
+    catalogue::Download,
     details::{labelled, time_text},
     folders::Folders,
     library_view::{Librarian, LibraryView, Message},
@@ -31,9 +32,9 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
-const SECTIONS: usize = 7;
+const SECTIONS: usize = 8;
 /// Its place on the page.
-pub const DEVICES_SECTION: usize = 4;
+pub const DEVICES_SECTION: usize = 5;
 const PAGE_WIDTH: f32 = 600.0;
 const IMPORTED_AT_ONCE: usize = 20;
 /// So that many changes in a row are exchanged only once.
@@ -95,6 +96,7 @@ pub struct SettingsPage {
     is_books_folder_missing: bool,
     /// The same as in `saved`, for `Covers` that are in use.
     pub is_online: Arc<AtomicBool>,
+    pub download: Option<Download>,
     /// Has a library and a thread of its own, because an exchange can take seconds.
     syncer: Option<Librarian>,
     next_sync: Task<()>,
@@ -121,6 +123,7 @@ impl SettingsPage {
         SettingsPage {
             is_online: Arc::new(saved.is_online.into()),
             saved,
+            download: None,
             is_open: false,
             focus: cx.focus_handle(),
             sections: [(); SECTIONS].map(|()| cx.focus_handle()),
@@ -211,7 +214,7 @@ impl LibraryView {
         self.change_settings(change, window, cx, |_, _, _| ());
     }
 
-    fn switch_online(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn switch_online(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let is_online = !self.settings.saved.is_online;
         self.settings.is_online.store(is_online, Relaxed);
         if is_online {
@@ -246,7 +249,7 @@ impl LibraryView {
                     if done.get().is_multiple_of(IMPORTED_AT_ONCE) {
                         report(done.get().to_string());
                     }
-                    covers.find_book(isbn, title, author)
+                    covers.catalogue.find(isbn, title, author)
                 };
                 let books = import(library, &path, &find)?.len();
                 let message = format!("{}: {books}", TEXTS.imported);
@@ -374,6 +377,7 @@ impl LibraryView {
             self.books_section(theme, cx),
             self.colors_section(theme, cx),
             self.online_section(theme, cx),
+            self.catalogue_section(theme, cx),
             self.files_section(theme, cx),
             self.devices_section(theme, cx),
             self.shared_section(theme, cx),
@@ -800,7 +804,7 @@ mod tests {
             let answers = folder.path().join("cache").join("answers");
             fs::create_dir_all(&answers).unwrap();
             let answer = r#"{"results": [{"id": 5, "language": "de", "title": "Momo",
-                "authors": [{"name": "Ende"}], "year": 1973}]}"#;
+                "authors": [{"id": 9, "name": "Ende"}], "year": 1973}]}"#;
             fs::write(answers.join(MOMO), answer).unwrap();
             if !is_online {
                 view.update_in(cx, LibraryView::switch_online);

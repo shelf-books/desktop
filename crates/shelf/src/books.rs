@@ -4,6 +4,7 @@
 //! The books in the middle of the window, as covers or as a table.
 
 use crate::{
+    catalogue::CATALOGUE,
     covers::RATIO,
     details::{DETAILS_WIDTH, date_text},
     library_view::{Add, LibraryView, SIDEBAR_WIDTH},
@@ -64,6 +65,7 @@ impl LibraryView {
         }
 
         let is_table = self.layout == Layout::Table;
+        let is_catalogue = self.open_place == CATALOGUE;
         let list = match self.layout {
             Layout::Table => uniform_list(
                 "rows",
@@ -115,7 +117,9 @@ impl LibraryView {
             .relative()
             .flex()
             .flex_col()
-            .when(is_table, |it| it.child(self.table_head(theme, cx)))
+            .when(is_table && !is_catalogue, |it| {
+                it.child(self.table_head(theme, cx))
+            })
             .child(list)
             .when(!is_table && is_scrolled, |it| it.child(fade))
             .child(load_covers)
@@ -124,16 +128,29 @@ impl LibraryView {
     fn no_books(&self, theme: Theme, cx: &Context<Self>) -> Div {
         // With the focus, or else no shortcut would work.
         let middle = div().track_focus(&self.books).flex_1();
+        let middle = middle.px(px(GAP)).text_color(theme.muted);
+        if self.open_place == CATALOGUE {
+            return middle.child(TEXTS.nothing);
+        }
+
+        let search = theme
+            .button("search catalogue", TEXTS.search_catalogue, false)
+            .text_color(theme.accent)
+            .on_click(cx.listener(|view, _, _, cx| {
+                view.open_place(CATALOGUE.into(), cx);
+            }))
+            .child(TEXTS.search_catalogue);
         if !self.shelf.books.is_empty() {
-            let nothing = middle.px(px(GAP)).text_color(theme.muted);
-            return nothing.child(TEXTS.nothing);
+            let search = div().flex().ml(px(-10.0)).pt_2().child(search);
+            return middle.child(TEXTS.nothing).child(search);
         }
 
         let add = theme.main_button("add books", TEXTS.add_books);
         let add = add.on_click(cx.listener(|view, _, window, cx| {
             view.ask_for_files(&Add, window, cx);
         }));
-        middle.flex().items_center().justify_center().child(add)
+        let middle = middle.flex().flex_col().items_center().justify_center();
+        middle.gap_2().child(add).child(search)
     }
 
     /// Chooses how many covers are side by side and how wide they are.

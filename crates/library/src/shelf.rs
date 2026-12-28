@@ -1,8 +1,9 @@
 // Copyright the Shelf contributors
 // SPDX-License-Identifier: MIT
 
+use crate::catalogue::{Found, author_of};
 use memchr::memmem::Finder;
-use std::{cmp::Reverse, ops::Range};
+use std::{cmp::Reverse, collections::HashMap, ops::Range};
 use unicode_normalization::UnicodeNormalization;
 
 pub struct Book {
@@ -14,6 +15,8 @@ pub struct Book {
     pub added: i64,
     /// The fields of the lists it is on, such as `list:favourites`.
     pub lists: Vec<String>,
+    /// Only of books in the catalogue.
+    pub language: String,
 }
 
 impl Book {
@@ -66,6 +69,29 @@ impl Shelf {
             shelf.line_ends.push(shelf.text.len());
         }
         Shelf { books, ..shelf }
+    }
+
+    /// Books of the catalogue, in their order. Those that are in `own` are on its shelves.
+    pub fn of_catalogue(found: Vec<Found>, own: &Shelf) -> Shelf {
+        let own = own.books.iter().map(|book| (book.item.as_str(), book));
+        let own: HashMap<_, _> = own.collect();
+        let books = found.into_iter().map(|found| {
+            let item = format!("work:{}", found.id);
+            let known = own.get(item.as_str());
+            Book {
+                author: author_of(&found),
+                shelf: known.map(|it| it.shelf.clone()).unwrap_or_default(),
+                added: known.map_or(0, |it| it.added),
+                lists: Vec::new(),
+                title: found.title,
+                language: found.language,
+                item,
+            }
+        });
+        Shelf {
+            books: books.collect(),
+            ..Shelf::default()
+        }
     }
 
     /// The indexes of all books that have every word.

@@ -54,6 +54,9 @@ The Windows installer has no certificate of its own yet, so Windows warns about 
 - A paired device gets the whole library and can change it. After it is removed it gets nothing
   new, but keeps what it already has.
 - The switch for looking up books does not turn off sync. Removing all devices does.
+- What is typed into the search of the catalogue also goes to shlf.bid, unless the whole
+  catalogue was downloaded in the settings. Then only covers are still loaded from there. The
+  search of the own library never leaves the computer.
 - The folder that a computer shares with Shelf for Android is not encrypted. Whoever can read
   it sees books, notes and reading days. Names of people you lend to are only in it if the
   phone wrote them.

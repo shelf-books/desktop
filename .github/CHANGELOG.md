@@ -14,12 +14,15 @@ There is no release yet. What the first one will have:
   contents, search, highlights with notes, bookmarks, and your choice of font, size, spacing,
   width and page colour. Pages of PDFs and comics fill the window and can be enlarged. A book
   opens where you stopped.
+- **Catalogue**: search millions of books on [shlf.bid](https://shlf.bid), see description,
+  series and editions, and add books you have no file of. Download the whole catalogue in the
+  settings, about 8 GB, to search it without internet.
 - **Details**: shelf, rating, notes, dates and lists of each book.
 - **Command line**: `shelf-books import`, `export` and `check` add books, also from Calibre,
   Goodreads and StoryGraph, write them to CSV or JSON, and find missing or broken files.
 - **Covers** come from the book, else from [shlf.bid](https://shlf.bid).
 - **Sync**: pair phones by a QR code. Books, covers, notes and reading progress then stay the
   same on all of them while Shelf is open.
-- **Settings**: folder of the books, light or dark, a switch for looking up books
-  and covers, import from Calibre, Goodreads and StoryGraph, export as CSV or JSON, and a folder shared with Shelf for
-  Android.
+- **Settings**: folder of the books, light or dark, a switch for looking up books and covers,
+  import from Calibre, Goodreads and StoryGraph, export as CSV or JSON, and a folder shared
+  with Shelf for Android.

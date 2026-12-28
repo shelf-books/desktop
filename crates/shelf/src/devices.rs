@@ -723,8 +723,8 @@ mod tests {
         let phone = Phone::new();
         wait(&view, &mut cx, |view| count(view) == Some(0));
         cx.simulate_keystrokes(secondary!(","));
-        // Behind the folder, the colours, the switch, imports and exports.
-        cx.simulate_keystrokes(&["tab"; 10].join(" "));
+        // Behind the folder, colours, switch, catalogue, imports and exports.
+        cx.simulate_keystrokes(&["tab"; 11].join(" "));
         cx.simulate_keystrokes("enter");
         let answer = phone.ask(&view, &mut cx);
         cx.simulate_keystrokes("tab enter");
@@ -773,7 +773,7 @@ mod tests {
         phone.hears(&id, "removed", &json!(true));
 
         cx.simulate_keystrokes(secondary!(","));
-        cx.simulate_keystrokes(&["tab"; 10].join(" "));
+        cx.simulate_keystrokes(&["tab"; 11].join(" "));
         cx.simulate_keystrokes("enter");
         wait(&view, cx, |view| count(view) == Some(0));
         phone.set(&view, "book:8", json!({ "title": "Persuasion" }), cx);

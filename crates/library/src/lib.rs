@@ -9,9 +9,10 @@ mod check;
 mod files;
 mod folder;
 mod import;
+mod offline;
 mod shelf;
 
-pub use catalogue::{Author, Catalogue, Found};
+pub use catalogue::{Catalogue, Found, author_of};
 pub use check::FileState;
 pub use files::{Cover, Find, find_books};
 pub use shelf::{Book, Order, Shelf};
@@ -105,6 +106,7 @@ impl Library {
                 shelf: into_text(take(&mut shelves, &item)),
                 added: take(&mut added, &item).as_i64().unwrap_or(0),
                 lists: lists.remove(&item).unwrap_or_default(),
+                language: String::new(),
                 item,
             });
         }

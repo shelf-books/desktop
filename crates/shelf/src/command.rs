@@ -5,7 +5,7 @@
 
 use crate::{folders::Folders, settings::Settings};
 use anyhow::{Context, Result};
-use library::{Catalogue, FileState, Find, Library, Order, find_books};
+use library::{FileState, Find, Library, Order, find_books};
 use std::{
     collections::HashSet,
     ffi::OsString,
@@ -13,6 +13,7 @@ use std::{
     io::{self, Write},
     path::Path,
     process::ExitCode,
+    sync::Arc,
 };
 
 pub const USAGE: &str = "\
@@ -59,12 +60,10 @@ pub fn import(arguments: &[OsString]) -> Result<ExitCode> {
     }
 
     let folders = Folders::of_system()?;
-    let catalogue = Catalogue::new(folders.cache.join("answers"));
     let is_online = options.is_empty() && Settings::read(&folders.settings()).is_online;
-    let find = |isbn: &str, title: &str, author: &str| match is_online {
-        true => catalogue.find(isbn, title, author),
-        false => None,
-    };
+    let catalogue = folders.catalogue(Arc::new(is_online.into()));
+    let find =
+        |isbn: &str, title: &str, author: &str| catalogue.find(isbn, title, author);
     let mut library = folders.open()?;
     let books = library.shelf(Order::Added)?.books.into_iter();
     let known: HashSet<_> = books.map(|book| book.item).collect();
