@@ -51,8 +51,9 @@ The Windows installer has no certificate of its own yet, so Windows warns about 
   the devices and when they connect, and passes on encrypted data if no direct way exists. It
   never sees books, notes or names. In the local network, a computer announces its public key.
   None of this happens without a paired device or an open code.
-- A paired device gets the whole library and can change it. After it is removed it gets nothing
-  new, but keeps what it already has.
+- A paired device gets the whole library and can change it. A computer that joins another one
+  adds its own library too. After a device is removed it gets nothing new, but keeps what it
+  already has.
 - The switch for looking up books does not turn off sync. Removing all devices does.
 - What is typed into the search of the catalogue also goes to shlf.bid, unless the whole
   catalogue was downloaded in the settings. Then only covers are still loaded from there. The

@@ -203,7 +203,7 @@ impl LibraryView {
         })
         .detach();
 
-        let devices = Devices::default();
+        let devices = Devices::new(window, cx);
         let mut view = Self {
             shelf: Arc::default(),
             layout: Layout::Covers,
@@ -838,6 +838,10 @@ impl LibraryView {
             Err(error) => self.fail(&error, cx),
         }
         self.edit(window, cx, |library| {
+            // This computer joined the library of another one meanwhile.
+            if changed.id() != library.id() {
+                library.take_over(&changed)?;
+            }
             library.take_steps(changed);
             Ok(())
         });

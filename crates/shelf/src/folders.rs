@@ -6,10 +6,11 @@ use anyhow::{Context, Result};
 use library::{Catalogue, Library, device_id, new_item};
 use std::{
     fs::{self, DirEntry, File},
-    io,
+    io::{self, Write},
     path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicBool},
 };
+use tempfile::NamedTempFile;
 
 /// Where everything is on this computer.
 #[derive(Clone)]
@@ -72,15 +73,46 @@ impl Folders {
         let path = match self.library()? {
             Some(path) => path,
             // Random, so paired computers can tell their libraries apart.
-            None => {
-                let id = new_item("")?.replace(':', "");
-                self.data.join(id + ".db")
-            }
+            None => self.library_file(&new_item("")?.replace(':', "")),
         };
-        Library::open(&path, &self.books_folder(), &device)
+        let library = Library::open(&path, &self.books_folder(), &device)?;
+        if !self.chosen().exists() {
+            self.choose(library.id())?;
+        }
+        Ok(library)
+    }
+
+    /// Opens the library of another computer, which gets all books of `old` and is the
+    /// one of this computer from now on. The file of `old` stays as a backup.
+    pub fn join(&self, id: &str, old: &Library) -> Result<Library> {
+        let device = device_id(&self.data)?;
+        let path = self.library_file(id);
+        let library = Library::open(&path, &self.books_folder(), &device)?;
+        library.take_over(old)?;
+        self.choose(id)?;
+        Ok(library)
+    }
+
+    /// Has the id of the library in use, because there can be older ones.
+    fn chosen(&self) -> PathBuf {
+        self.data.join("library")
+    }
+
+    fn choose(&self, id: &str) -> Result<()> {
+        let mut new = NamedTempFile::new_in(&self.data)?;
+        new.write_all(id.as_bytes())?;
+        new.persist(self.chosen())?;
+        Ok(())
+    }
+
+    fn library_file(&self, id: &str) -> PathBuf {
+        self.data.join(format!("{id}.db"))
     }
 
     fn library(&self) -> Result<Option<PathBuf>> {
+        if let Ok(id) = fs::read_to_string(self.chosen()) {
+            return Ok(Some(self.library_file(&id)));
+        }
         let entries = fs::read_dir(&self.data)?.collect::<io::Result<Vec<_>>>()?;
         let is_library = |path: &PathBuf| {
             path.extension().is_some_and(|it| it == "db") && !path.ends_with("devices.db")
@@ -109,6 +141,19 @@ mod tests {
         assert_eq!(device_id(&folders.data).unwrap(), device);
         let is_word = |it: char| it.is_ascii_alphanumeric() || it == '_';
         assert!(device.chars().all(is_word), "the folder sync needs this");
+    }
+
+    #[test]
+    fn stays_with_the_library_it_joined() {
+        let folder = tempfile::tempdir().unwrap();
+        let folders = Folders::inside(folder.path());
+        let old = folders.open().unwrap();
+        // One before and one after the old one in the order of names.
+        for id in ["0", "ffffffffffffffffffffffffffffffffffffffff"] {
+            drop(folders.join(id, &old).unwrap());
+            assert_eq!(folders.open().unwrap().id(), id);
+        }
+        assert!(folders.library_file(old.id()).exists());
     }
 
     #[test]

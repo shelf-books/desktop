@@ -31,8 +31,9 @@ the Android app. Only the [sync](crates/sync) is common to both.
 
 ## Sync
 
-In the settings, "Pair a device" shows a QR code for one phone, and nothing is shared until
-you allow it. Shelf for Android gets the other side with one of its next versions.
+In the settings, "Pair a device" shows a code for one device, and nothing is shared until you
+allow it. Type the code on your other computer, and both have the books of both. Shelf for
+Android will scan it with one of its next versions.
 
 Your devices connect directly and always encrypted. To find each other they use
 [iroh](https://www.iroh.computer), the free public relays of its makers, n0, and our own,

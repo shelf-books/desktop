@@ -138,6 +138,41 @@ impl Library {
         }
     }
 
+    /// Adds all books of another library, with the age of every field. A book that only
+    /// one of the two has removed stays. Not a step for `undo`.
+    pub fn take_over(&self, other: &Library) -> Result<()> {
+        let (removed, same) = (other.removed()?, other.same()?);
+        let is_gone = |item: &str| {
+            [item, follow(&same, item)]
+                .iter()
+                .any(|it| removed.contains(*it))
+        };
+        let mut changes = Vec::new();
+        for (item, all) in other.everything()? {
+            if is_gone(&item) {
+                continue;
+            }
+            let mut by_time = BTreeMap::<i64, Fields>::new();
+            for (name, (time, value)) in all {
+                if !value.is_null() {
+                    by_time.entry(time).or_default().insert(name, value);
+                }
+            }
+            for (time, set) in by_time {
+                changes.push(change(&item, set.into(), Some(time)));
+            }
+            // The devices of this library can have removed it, which is not known here yet.
+            // Null alone would change nothing, so it would not be recorded.
+            if is_book(&item) || item.starts_with("word:") {
+                for removed in [json!(true), Value::Null] {
+                    changes.push(change(&item, json!({ "removed": removed }), None));
+                }
+            }
+        }
+        self.take_files(other)?;
+        self.store.set(changes)
+    }
+
     /// Takes back the last step of this session. Returns false if there is none.
     pub fn undo(&mut self) -> Result<bool> {
         let Some(mut step) = self.undo.pop() else {
