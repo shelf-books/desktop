@@ -22,7 +22,7 @@ use crate::{
     theme::{Colors, FONT, GAP, SERIF, Theme, icon, load_book_fonts, shadow},
 };
 use anyhow::{Result, anyhow};
-use futures::channel::oneshot;
+use futures::{channel::oneshot, future::BoxFuture};
 use gpui::{
     App, Context, Div, Entity, ExternalPaths, FocusHandle, KeyBinding, KeyDownEvent,
     MouseButton, NavigationDirection, PathPromptOptions, Role, ScrollStrategy,
@@ -128,6 +128,35 @@ impl Librarian {
     }
 }
 
+/// The library, which is read while the system opens the window.
+pub struct Start {
+    folders: Folders,
+    link: Link,
+    librarian: Librarian,
+    read: BoxFuture<'static, Result<Read>>,
+}
+
+type Read = (Shelf, Vec<Place>);
+
+impl Start {
+    pub fn new(folders: Folders) -> Start {
+        let link = Link::default();
+        let librarian = Librarian::new(folders.clone(), link.clone());
+        Start {
+            read: Box::pin(librarian.ask(|library| read(library, Order::default()))),
+            folders,
+            link,
+            librarian,
+        }
+    }
+}
+
+fn read(library: &mut Library, order: Order) -> Result<Read> {
+    let shelf = library.shelf(order)?;
+    let places = places(&shelf, library.lists()?);
+    Ok((shelf, places))
+}
+
 /// A shelf or list in the sidebar.
 #[derive(Clone)]
 pub struct Place {
@@ -209,7 +238,7 @@ pub struct LibraryView {
 
 impl LibraryView {
     pub fn new(
-        folders: Folders,
+        start: Start,
         measurement: Option<Measurement>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -235,13 +264,19 @@ impl LibraryView {
         })
         .detach();
 
-        let devices = Devices::new(window, cx);
+        let Start {
+            folders,
+            link,
+            librarian,
+            read,
+        } = start;
+        let devices = Devices::new(link, window, cx);
         let mut view = Self {
             shelf: Arc::default(),
             layout: Layout::Covers,
             scroll: UniformListScrollHandle::new(),
             measurement,
-            librarian: Librarian::new(folders.clone(), devices.link.clone()),
+            librarian,
             covers: None,
             is_loaded: false,
             order: Order::default(),
@@ -283,7 +318,7 @@ impl LibraryView {
             has_book_fonts: false,
             folders,
         };
-        view.reload(window, cx);
+        view.after(read, window, cx, Self::show_library);
         view.open_covers(window, cx);
         view.sync_soon(window, cx);
         view
@@ -456,22 +491,25 @@ impl LibraryView {
     /// Reads all again after a change.
     pub fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let order = self.order;
-        let work = move |library: &mut Library| {
-            let shelf = library.shelf(order)?;
-            let places = places(&shelf, library.lists()?);
-            Ok((shelf, places))
-        };
-        self.ask(window, cx, work, |view, (shelf, places), window, cx| {
-            view.newest = Arc::new(shelf);
-            let is_known = places.iter().any(|it| it.field == view.visit.place);
-            if !is_known && view.visit.page().is_none() {
-                view.visit = Visit::default();
-            }
-            view.places = places;
-            view.learn_about_books(window, cx);
-            view.show_books(cx);
-        });
+        let work = move |library: &mut Library| read(library, order);
+        self.ask(window, cx, work, Self::show_library);
         self.load_details(window, cx);
+    }
+
+    fn show_library(
+        &mut self,
+        (shelf, places): Read,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.newest = Arc::new(shelf);
+        let is_known = places.iter().any(|it| it.field == self.visit.place);
+        if !is_known && self.visit.page().is_none() {
+            self.visit = Visit::default();
+        }
+        self.places = places;
+        self.learn_about_books(window, cx);
+        self.show_books(cx);
     }
 
     /// Searches in the background and then shows what was found.
@@ -1338,13 +1376,21 @@ impl Render for LibraryView {
 
 /// All books, the shelves, the pages and the lists that have books.
 fn places(shelf: &Shelf, lists: BTreeMap<String, String>) -> Vec<Place> {
+    let mut counts = HashMap::<&str, usize>::new();
+    for book in &shelf.books {
+        for field in book.lists.iter().chain([&book.shelf]) {
+            *counts.entry(field).or_default() += 1;
+        }
+    }
+    counts.insert("", shelf.books.len());
+
     let shelves = TEXTS.shelves();
     let shelves = shelves.map(|(field, name, _)| (field.into(), name.into()));
     let place = |(field, name): (String, String)| {
         let is_shelf = ![CATALOGUE, FOR_YOU].contains(&&*field)
             && !PAGES.map(Kind::name).contains(&&*field);
-        let count =
-            is_shelf.then(|| shelf.books.iter().filter(|it| it.is_on(&field)).count());
+        let count = counts.get(&*field).copied().unwrap_or(0);
+        let count = is_shelf.then_some(count);
         let (field, name) = (field.into(), name.into());
         Place { field, name, count }
     };
@@ -1391,8 +1437,9 @@ pub mod tests {
         cx.update(bind_keys);
         cx.update(field::bind_keys);
         cx.executor().allow_parking();
-        let (view, mut cx) =
-            cx.add_window_view(|window, cx| LibraryView::new(folders, None, window, cx));
+        let (view, mut cx) = cx.add_window_view(|window, cx| {
+            LibraryView::new(Start::new(folders), None, window, cx)
+        });
         wait(&view, &mut cx, |view| {
             view.is_loaded && view.covers.is_some()
         });

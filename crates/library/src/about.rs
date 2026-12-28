@@ -10,9 +10,14 @@ use jiff::Timestamp;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    thread,
+};
 
 const FRESH: i64 = 90 * 24 * 60 * 60 * 1000;
+/// Threads for what the catalogue said about all books.
+const READERS: usize = 4;
 /// Enough for the row of a table.
 const SHORT_DESCRIPTION: usize = 160;
 
@@ -137,14 +142,32 @@ impl Library {
         Ok(transaction.commit()?)
     }
 
-    pub(crate) fn abouts(&self) -> Result<HashMap<String, About>> {
-        self.files
-            .prepare("SELECT item, about FROM about")?
-            .query_and_then([], |row| {
-                let about = row.get_ref(1)?.as_str()?;
-                Ok((row.get(0)?, serde_json::from_str(about)?))
-            })?
-            .collect()
+    /// In the order of the items.
+    pub(crate) fn abouts(&self) -> Result<Vec<(String, About)>> {
+        let rows: Vec<(String, String)> = self
+            .files
+            .prepare("SELECT item, about FROM about ORDER BY item")?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        let read = |(item, about): &(String, String)| {
+            Ok((item.clone(), serde_json::from_str(about)?))
+        };
+        let size = rows.len().div_ceil(READERS).max(1);
+        let parts: Vec<Result<Vec<_>>> = thread::scope(|scope| {
+            let parts = rows.chunks(size);
+            let threads: Vec<_> = parts
+                .map(|part| scope.spawn(move || part.iter().map(read).collect()))
+                .collect();
+            let parts = threads.into_iter();
+            parts
+                .map(|it| it.join().expect("reading does not panic"))
+                .collect()
+        });
+        let mut abouts = Vec::with_capacity(rows.len());
+        for part in parts {
+            abouts.extend(part?);
+        }
+        Ok(abouts)
     }
 
     pub(crate) fn tags(&self) -> Result<HashMap<String, Tag>> {
