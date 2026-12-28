@@ -158,6 +158,11 @@ impl Field {
         }
     }
 
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.anchor = 0;
+        self.select(self.text.len(), cx);
+    }
+
     pub fn revert(&mut self, cx: &mut Context<Self>) {
         if self.unsaved().is_some() {
             self.replace(0..self.text.len(), &self.saved.clone(), cx);
@@ -475,10 +480,7 @@ impl Render for Field {
             .on_action(cx.listener(|field, Select(to): &Select, _, cx| {
                 field.select(field.place(*to), cx);
             }))
-            .on_action(cx.listener(|field, _: &SelectAll, _, cx| {
-                field.anchor = 0;
-                field.select(field.text.len(), cx);
-            }))
+            .on_action(cx.listener(|field, _: &SelectAll, _, cx| field.select_all(cx)))
             .on_action(cx.listener(Self::erase))
             .on_action(cx.listener(|field, _: &Copy, _, cx| field.copy(cx)))
             .on_action(cx.listener(Self::cut))
