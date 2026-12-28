@@ -4,7 +4,7 @@
 use crate::{
     Fields, Find, Library, Order, fields,
     files::{MAX_BOOK, Source, isbn13, read, sha256, text},
-    list,
+    list, tag,
 };
 use anyhow::{Context, Result, ensure};
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
@@ -55,7 +55,10 @@ const CALIBRE_BOOKS: &str = "
             WHERE book = books.id),
         (SELECT json_group_array(name) FROM books_tags_link
             JOIN tags ON tags.id = tag WHERE book = books.id),
-        (SELECT json_group_object(format, name) FROM data WHERE book = books.id)
+        (SELECT json_group_object(format, name) FROM data WHERE book = books.id),
+        (SELECT name FROM books_series_link JOIN series ON series.id = series
+            WHERE book = books.id),
+        CAST(series_index AS INTEGER)
     FROM books LIMIT 1000000";
 
 struct CalibreBook {
@@ -195,6 +198,7 @@ impl CalibreBook {
                     path,
                     hash,
                     is_copied,
+                    about: Fields::new(),
                 })
             })
             .next()
@@ -217,7 +221,12 @@ fn calibre_book(row: &Row) -> Result<CalibreBook> {
         "rating": (rating + 1) / 2,
         "added": added,
     }));
-    fields.extend(names(6)?.iter().map(|name| list(name)));
+    if let Some(series) = row.get::<_, Option<String>>(8)? {
+        fields.insert("series".into(), series.into());
+        let volume: Option<i64> = row.get(9)?;
+        fields.insert("volume".into(), volume.into());
+    }
+    fields.extend(names(6)?.iter().map(|name| tag(name)));
     Ok(CalibreBook {
         fields,
         added,

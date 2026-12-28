@@ -8,6 +8,7 @@ use crate::{
     folder::{MAX_COVER, is_cover_address},
     follow, is_book,
     shelf::plain,
+    tag,
 };
 use anyhow::{Context, Result, bail, ensure};
 use formats::Content;
@@ -25,6 +26,8 @@ use std::{
 use tempfile::NamedTempFile;
 use walkdir::{DirEntry, WalkDir};
 
+/// Of one file, as tags.
+const MAX_SUBJECTS: usize = 8;
 pub(crate) const MAX_BOOK: u64 = 512 * 1024 * 1024;
 /// Most PDF, Word, text and HTML files in folders are no books.
 const BOOKS: [&str; 7] = ["azw", "azw3", "cbz", "epub", "fb2", "fb2.zip", "mobi"];
@@ -58,6 +61,8 @@ pub(crate) struct Source {
     pub hash: String,
     /// Else the file is used where it is.
     pub is_copied: bool,
+    /// What it says about itself that the catalogue would know better.
+    pub about: Fields,
 }
 
 impl Cover {
@@ -275,10 +280,14 @@ impl Library {
         let bytes = read(path, MAX_BOOK)?;
         let hash = sha256(&bytes);
         let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let mut about = Fields::new();
         let book = match known.files.contains_key(&hash) {
             true => Fields::new(),
             false => {
                 let book = formats::open(bytes, &name)?;
+                about.insert("series".into(), book.series.into());
+                about.insert("volume".into(), book.volume.into());
+                about.extend(subjects(&book.subjects));
                 fields(json!({
                     "title": book.title,
                     "author": book.author,
@@ -291,6 +300,7 @@ impl Library {
             path: path.into(),
             hash,
             is_copied: true,
+            about,
         };
         self.put(known, book, Some(source), None, find)
     }
@@ -300,13 +310,16 @@ impl Library {
         &mut self,
         known: &mut Known,
         mut book: Fields,
-        source: Option<Source>,
+        mut source: Option<Source>,
         time: Option<i64>,
         find: Find,
     ) -> Result<String> {
         let hash = source.as_ref().map(|source| source.hash.clone());
         let item = self.item_for(known, &mut book, hash.as_deref(), find)?;
 
+        if let Some(source) = source.as_mut().filter(|_| item.starts_with("book:")) {
+            book.append(&mut source.about);
+        }
         let old = self.store.item(&item)?;
         book.retain(|name, value| {
             !old.contains_key(name) && !value.is_null() && value != "" && value != 0
@@ -507,7 +520,13 @@ pub(crate) fn open_index(path: &Path) -> Result<Connection> {
         "CREATE TABLE IF NOT EXISTS files (
              path TEXT PRIMARY KEY, hash TEXT, size INTEGER, modified INTEGER
          ) WITHOUT ROWID;
-         CREATE INDEX IF NOT EXISTS by_hash ON files (hash);",
+         CREATE INDEX IF NOT EXISTS by_hash ON files (hash);
+         CREATE TABLE IF NOT EXISTS about (
+             item TEXT PRIMARY KEY, language TEXT, time INTEGER, about TEXT
+         ) WITHOUT ROWID;
+         CREATE TABLE IF NOT EXISTS tags (
+             slug TEXT PRIMARY KEY, label TEXT, category TEXT
+         ) WITHOUT ROWID;",
     )?;
     Ok(connection)
 }
@@ -599,4 +618,12 @@ fn state(path: &Path) -> Option<(i64, i64)> {
 fn java_hash(text: &str) -> u32 {
     let add = |hash: u32, unit| hash.wrapping_mul(31).wrapping_add(u32::from(unit));
     text.encode_utf16().fold(0, add)
+}
+
+/// The first few as tags. Long ones are descriptions, or codes of libraries.
+fn subjects(subjects: &[String]) -> impl Iterator<Item = (String, Value)> {
+    let short = subjects
+        .iter()
+        .filter(|it| (2..40).contains(&it.chars().count()));
+    short.take(MAX_SUBJECTS).map(|subject| tag(subject))
 }

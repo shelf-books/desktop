@@ -45,7 +45,9 @@ The Windows installer has no certificate of its own yet, so Windows warns about 
 - When a book is added, Shelf looks up its ISBN or its title and author on shlf.bid, and later
   the cover if the file has none. So shlf.bid could see which address asks for which books.
   On the command line, `import --offline` leaves out the first, but not the covers in the app.
-  A switch in the settings turns this off.
+  It also asks about each book that has a number there, for its series, tags, year and
+  description, and again after three months. A switch in the settings turns all of this off,
+  and the downloaded catalogue answers all but the covers itself.
 - Paired devices find each other through [iroh](https://www.iroh.computer), the free public
   relays of n0 and our own, shlf.bid. A relay sees the network addresses and public keys of
   the devices and when they connect, and passes on encrypted data if no direct way exists. It

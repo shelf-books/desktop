@@ -53,12 +53,17 @@ impl LibraryView {
             true => 0.0,
             false => sides.left.clamp(*LEFT.start(), *LEFT.end()),
         };
-        if self.details.is_none() || self.settings.is_open {
+        if self.details.is_none() || self.settings.is_open || self.is_book_open {
             return (left, 0.0);
         }
         let room = f32::from(window.viewport_size().width) - left - MIDDLE;
         let widest = room.clamp(*RIGHT.start(), *RIGHT.end());
         (left, sides.right.clamp(*RIGHT.start(), widest))
+    }
+
+    pub fn middle_width(&self, window: &Window) -> f32 {
+        let (left, right) = self.side_widths(window);
+        f32::from(window.viewport_size().width) - left - right
     }
 
     /// Lies over the whole window, so the edges are above both sides.
@@ -109,7 +114,7 @@ impl LibraryView {
                     self.settings.saved.sides.left = place;
                 }
             }
-            Side::Right if self.details.is_some() => {
+            Side::Right if self.details.is_some() && !self.is_book_open => {
                 let width = f32::from(window.viewport_size().width) - place;
                 if width < CLOSES * RIGHT.start() {
                     return self.close_details(window, cx);

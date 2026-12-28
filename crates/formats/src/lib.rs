@@ -53,6 +53,10 @@ pub struct Book {
     pub author: String,
     pub language: String,
     pub isbn: String,
+    pub series: String,
+    /// 0 if it is not known.
+    pub volume: i64,
+    pub subjects: Vec<String>,
     /// Not decoded. A PDF has none, there `Pages::cover` draws the first page.
     pub cover: Option<Vec<u8>>,
     /// Whether pages are turned from right to left.
@@ -72,11 +76,19 @@ impl Book {
             author: String::new(),
             language: String::new(),
             isbn: String::new(),
+            series: String::new(),
+            volume: 0,
+            subjects: Vec::new(),
             cover: None,
             right_to_left: false,
             content,
         }
     }
+}
+
+/// The whole part of a number like 2.0.
+fn volume(text: &str) -> i64 {
+    text.trim().parse::<f64>().unwrap_or(0.0) as i64
 }
 
 pub struct Text {

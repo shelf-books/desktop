@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 use crate::archive::Archive;
-use crate::{Book, Content, pdf};
+use crate::{Book, Content, pdf, volume};
 use anyhow::{Context, Result, ensure};
 use hayro::hayro_syntax::Pdf;
 use image::{ImageFormat, ImageReader, RgbaImage};
@@ -142,6 +142,8 @@ pub(crate) fn open_comic(archive: Archive) -> Result<Book> {
         author: info.text_of("writer"),
         language: info.text_of("languageiso"),
         cover: archive.bytes(&names[0]).ok(),
+        series: info.text_of("series"),
+        volume: volume(&info.text_of("number")),
         right_to_left: info.text_of("manga") == "YesAndRightToLeft",
         ..Book::new(Content::Pages(Pages(Source::Comic(archive, names))))
     })

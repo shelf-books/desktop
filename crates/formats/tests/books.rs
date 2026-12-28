@@ -33,6 +33,9 @@ fn package(manifest: &str, count: usize) -> String {
         <dc:title>Salt &amp; Paper</dc:title><dc:creator>Ada Lindholm</dc:creator>
         <dc:language>de</dc:language><dc:identifier>urn:uuid:1</dc:identifier>
         <dc:identifier>urn:isbn:978-3-16-148410-0</dc:identifier>
+        <dc:subject>Sea</dc:subject><dc:subject>Paper</dc:subject>
+        <meta property="belongs-to-collection" id="c">Shores</meta>
+        <meta property="group-position">2</meta>
         </metadata><manifest>{manifest}{items}</manifest>
         <spine>{spine}</spine></package>"#
     )
@@ -111,6 +114,8 @@ fn reads_metadata_cover_and_nested_contents() {
         (&*book.title, &*book.author, &*book.language, &*book.isbn),
         ("Salt & Paper", "Ada Lindholm", "de", "9783161484100")
     );
+    assert_eq!((&*book.series, book.volume), ("Shores", 2));
+    assert_eq!(book.subjects, ["Sea", "Paper"]);
     assert_eq!(book.cover.as_deref(), Some(&b"png"[..]));
     let entry = |title: &str, depth, target: &str| Chapter {
         title: title.into(),

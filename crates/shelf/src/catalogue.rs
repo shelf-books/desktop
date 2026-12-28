@@ -4,7 +4,7 @@
 //! The books of shlf.bid in the window: what is known about one, and the download of all.
 
 use crate::{
-    details::{Details, date_text, labelled},
+    details::{Details, Facts, date_text, labelled},
     library_view::{LibraryView, Message},
     settings::{note, row, section, text_button},
     texts::TEXTS,
@@ -12,13 +12,18 @@ use crate::{
 };
 use gpui::{Context, Div, Role, Stateful, Task, Window, div, prelude::*, px};
 use jiff::{civil::Date, tz::TimeZone};
+use library::Tag;
 use serde_json::{Map, Value, json};
+use std::{sync::Arc, time::Duration};
 
 /// Where the sidebar opens the catalogue. No shelf or list has this name.
 pub const CATALOGUE: &str = "catalogue";
 const SHORT_DESCRIPTION: usize = 8;
 const FEW_EDITIONS: usize = 5;
-const SUBJECTS: usize = 8;
+/// Books that shlf.bid is asked about before the next pause.
+const ASKED_AT_ONCE: usize = 4;
+const READ_AT_ONCE: usize = 500;
+const PAUSE: Duration = Duration::from_millis(400);
 
 /// Stops when it is dropped.
 pub struct Download {
@@ -29,7 +34,10 @@ pub struct Download {
 impl LibraryView {
     /// The fields of a book that is only in the catalogue.
     pub fn found_fields(&self, item: &str) -> Option<Map<String, Value>> {
-        if self.open_place != CATALOGUE {
+        if let Some((_, fields)) = self.offered.as_ref().filter(|it| it.0 == item) {
+            return Some(fields.clone());
+        }
+        if !self.visit.is_catalogue() {
             return None;
         }
         let book = self.shelf.books.iter().find(|book| book.item == item)?;
@@ -37,6 +45,125 @@ impl LibraryView {
             "title": book.title, "author": book.author, "language": book.language,
         });
         fields.as_object().cloned()
+    }
+
+    /// Asks the catalogue about all books of the library it was not asked about yet, so
+    /// that they have series, tags and so on.
+    pub fn learn_about_books(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let count = self.newest.books.len();
+        let is_done = self.learned == count || self.learning.is_some();
+        let Some(covers) = self.covers.clone().filter(|_| !is_done) else {
+            return;
+        };
+        self.learned = count;
+        let librarian = self.librarian.clone();
+        self.learning = Some(cx.spawn_in(window, async move |view, cx| {
+            let unknown = librarian.ask(|library| library.unknown(TEXTS.language));
+            let mut unknown = unknown.await.unwrap_or_default();
+            let is_offline = covers.catalogue.is_offline();
+            let at_once = if is_offline {
+                READ_AT_ONCE
+            } else {
+                ASKED_AT_ONCE
+            };
+            let mut tags = Arc::default();
+            if !unknown.is_empty() {
+                let covers = covers.clone();
+                let ask = async move { covers.catalogue.tags(TEXTS.language) };
+                match cx.background_spawn(ask).await {
+                    Ok(found) => tags = Arc::new(found),
+                    // Without internet, the next start asks again.
+                    Err(_) => unknown.clear(),
+                }
+            }
+            for (number, some) in unknown.chunks(at_once).enumerate() {
+                let (covers, tags, some) = (covers.clone(), tags.clone(), some.to_vec());
+                let ask = async move {
+                    let about = |&id: &u32| {
+                        let about = covers.catalogue.about(id, TEXTS.language, &tags);
+                        Some((id, about.ok()?))
+                    };
+                    some.iter().map_while(about).collect::<Vec<_>>()
+                };
+                let answers = cx.background_spawn(ask).await;
+                let is_broken = answers.is_empty();
+                let learn =
+                    librarian.ask(move |library| library.learn(TEXTS.language, &answers));
+                if learn.await.is_err() || is_broken {
+                    break;
+                }
+                // Each time reads the whole library again.
+                if number % 25 == 24 {
+                    view.update_in(cx, LibraryView::reload).ok();
+                }
+                if !is_offline {
+                    cx.background_executor().timer(PAUSE).await;
+                }
+            }
+            view.update(cx, |view, _| view.learning = None).ok();
+            if !unknown.is_empty() {
+                view.update_in(cx, LibraryView::reload).ok();
+            }
+        }));
+    }
+
+    /// What is known about the book whose details are shown, with links to more.
+    pub fn facts(&self) -> Facts {
+        let Some(details) = &self.details else {
+            return Facts::default();
+        };
+        let work = &details.work;
+        let mut books = self.newest.books.iter();
+        let book = books.find(|it| !details.is_new && it.item == details.item);
+        // Until the catalogue was asked about it.
+        let book = book.filter(|it| !it.tags.is_empty() || !it.series.is_empty());
+        let tag = |slug: &str, label: &str| {
+            let known = self.newest.tags.get(slug).cloned();
+            known.unwrap_or_else(|| Tag {
+                slug: slug.into(),
+                label: label.into(),
+                category: "theme".into(),
+            })
+        };
+        let string = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+        let series = &work["series"];
+        let (series_name, volume, tags) = match book {
+            Some(book) => {
+                let tags = book.tags.iter().map(|slug| tag(slug, slug)).collect();
+                (book.series.clone(), book.volume, tags)
+            }
+            None => {
+                let tags = work["tags"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|it| tag(&string(&it["slug"]), &string(&it["label"])));
+                let is_kept =
+                    |tag: &Tag| !details.has_hidden(&format!("tag:{}", tag.slug));
+                let volume = series["position"].as_i64().unwrap_or(0);
+                (
+                    string(&series["name"]),
+                    volume,
+                    tags.filter(is_kept).collect(),
+                )
+            }
+        };
+        let id = |value: &Value| value["id"].as_u64().and_then(|it| it.try_into().ok());
+        let is_same = series["name"] == series_name.as_str();
+        let authors = work["authors"].as_array().into_iter().flatten();
+        let authors = authors.map(|it| (string(&it["name"]), id(it))).collect();
+        let language = match details.text("language") {
+            "" => string(&work["language"]),
+            language => language.to_owned(),
+        };
+        Facts {
+            series_id: is_same.then(|| id(series)).flatten(),
+            series: series_name,
+            volume,
+            tags,
+            author_ids: authors,
+            language,
+        }
     }
 
     /// Asks the catalogue about the book whose details are shown.
@@ -179,36 +306,38 @@ impl Details {
     pub fn about(&self, theme: Theme, cx: &Context<LibraryView>) -> Option<Div> {
         let work = self.work.as_object()?;
         let first = work.get("first_published").or(work.get("year"));
-        let subjects = names(&self.work["tags"], "label").take(SUBJECTS);
-        let series = &self.work["series"];
         let rows = [
             (TEXTS.first_published, first.and_then(number)),
             (TEXTS.original_title, string(&self.work["original_title"])),
-            (TEXTS.series, series_text(series)),
             (TEXTS.pages, number(&self.work["pages"])),
             (TEXTS.translators, joined(texts(&self.work["translators"]))),
-            (TEXTS.subjects, joined(subjects)),
             (TEXTS.readers_rating, rating_text(&self.work["stats"])),
         ];
         let rows = rows.into_iter().filter_map(|(label, text)| {
             let text = text?;
             let id = format!("{label}: {text}");
-            let row = labelled(theme, label, div().py_1().min_w_0().child(text));
+            let row = labelled(
+                theme,
+                label,
+                div().px(px(10.0)).py_1().min_w_0().child(text),
+            );
             let row = row.items_baseline().id(id.clone());
             Some(row.role(Role::Paragraph).aria_label(id))
         });
 
         let description = self.work["description"]["text"].as_str();
+        // The stars of Markdown.
+        let description = description.map(|text| text.replace('*', ""));
         let description = description.map(|text| {
             div()
                 .id("description")
                 .role(Role::Paragraph)
-                .aria_label(text.to_owned())
+                .aria_label(text.clone())
                 .pb_3()
                 .when(!self.is_work_open, |it| {
                     it.line_clamp(SHORT_DESCRIPTION).text_ellipsis()
                 })
-                .child(text.to_owned())
+                .child(text)
         });
         let editions = self.work["editions"].as_array();
         let editions = editions.map(Vec::as_slice).unwrap_or_default();
@@ -299,20 +428,9 @@ fn texts(list: &Value) -> impl Iterator<Item = String> {
     list.as_array().into_iter().flatten().filter_map(string)
 }
 
-fn names(list: &Value, name: &str) -> impl Iterator<Item = String> {
-    let list = list.as_array().into_iter().flatten();
-    list.filter_map(move |it| string(&it[name]))
-}
-
 fn joined(texts: impl Iterator<Item = String>) -> Option<String> {
     let text = texts.collect::<Vec<_>>().join(", ");
     (!text.is_empty()).then_some(text)
-}
-
-fn series_text(series: &Value) -> Option<String> {
-    let name = string(&series["name"])?;
-    let position = number(&series["position"]).filter(|it| it != "0");
-    joined([name].into_iter().chain(position))
 }
 
 fn rating_text(stats: &Value) -> Option<String> {
@@ -321,7 +439,7 @@ fn rating_text(stats: &Value) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::library_view::tests::{open, wait};
     use gpui::{Entity, TestAppContext, VisualTestContext};
@@ -329,13 +447,13 @@ mod tests {
 
     const BOOKS: &[u8] = include_bytes!("../../library/tests/catalogue/books.bin");
 
-    fn has_catalogue(view: &LibraryView) -> bool {
+    pub fn has_catalogue(view: &LibraryView) -> bool {
         let covers = view.covers.as_ref();
         covers.is_some_and(|it| it.catalogue.is_offline())
     }
 
     /// As if it had been downloaded.
-    fn put_catalogue(
+    pub fn put_catalogue(
         folder: &Path,
         view: &Entity<LibraryView>,
         cx: &mut VisualTestContext,
@@ -369,7 +487,7 @@ mod tests {
         wait(&view, cx, |view| view.shown.is_empty());
         view.update(cx, |view, cx| view.open_place(CATALOGUE.into(), cx));
         wait(&view, cx, |view| !view.shown.is_empty());
-        cx.simulate_keystrokes("down");
+        cx.simulate_keystrokes("enter down");
         wait(&view, cx, |view| {
             let details = view.details.as_ref();
             details.is_some_and(|it| it.is_new && it.work["title"] == "Dune")

@@ -8,12 +8,15 @@ use crate::{
     details::{Details, LARGE_COVER_WIDTH, date_text},
     devices::{Devices, Link},
     field::{Field, FieldEvent},
+    filters::Menus,
     folders::Folders,
     measure::Measurement,
     pages::{self, Look, PageStyle, Typesetter},
+    places::{BACK_KEY, Back, PAGES, Visit, picture},
     reader::{Reader, ReaderEvent, Request},
     settings::{OpenSettings, SettingsPage},
     sides::ToggleLeft,
+    suggestions::Suggestions,
     texts::TEXTS,
     theme::{Colors, FONT, GAP, SERIF, Theme, icon, load_book_fonts, shadow},
 };
@@ -21,12 +24,13 @@ use anyhow::{Result, anyhow};
 use futures::channel::oneshot;
 use gpui::{
     App, Context, Div, Entity, ExternalPaths, FocusHandle, KeyBinding, KeyDownEvent,
-    PathPromptOptions, Role, ScrollStrategy, SharedString, Task, UniformListScrollHandle,
-    Window, actions, div, prelude::*, px, relative,
+    MouseButton, NavigationDirection, PathPromptOptions, Role, ScrollStrategy,
+    SharedString, Task, UniformListScrollHandle, Window, actions, div, prelude::*, px,
+    relative,
 };
 use jiff::Timestamp;
-use library::{Change, Library, Order, Shelf, find_books};
-use serde_json::{Value, json};
+use library::{Change, Entry, Kind, Library, Order, Shelf, find_books};
+use serde_json::{Map, Value, json};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs,
@@ -40,7 +44,7 @@ use std::{
 const LOADED_AT_ONCE: usize = 4;
 const ADDED_AT_ONCE: usize = 20;
 /// Until shlf.bid is asked. The downloaded catalogue is searched at every letter.
-const TYPING_PAUSE: Duration = Duration::from_millis(250);
+pub const TYPING_PAUSE: Duration = Duration::from_millis(250);
 const SEARCHING_PAUSE: Duration = Duration::from_secs(5);
 const MESSAGE_IS_SHOWN: Duration = Duration::from_secs(6);
 
@@ -56,6 +60,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(secondary!(","), OpenSettings, None),
         KeyBinding::new(secondary!("b"), ToggleLeft, None),
         KeyBinding::new("escape", Leave, None),
+        KeyBinding::new(BACK_KEY, Back, None),
         KeyBinding::new("delete", Remove, Some("Books")),
     ]);
 }
@@ -124,11 +129,11 @@ impl Librarian {
 
 /// A shelf or list in the sidebar.
 #[derive(Clone)]
-struct Place {
-    /// See `Book::is_on`.
-    field: SharedString,
-    name: SharedString,
-    count: usize,
+pub struct Place {
+    /// See `Visit::place`.
+    pub field: SharedString,
+    pub name: SharedString,
+    count: Option<usize>,
 }
 
 pub enum Message {
@@ -149,18 +154,38 @@ pub struct LibraryView {
     pub covers: Option<Arc<Covers>>,
     is_loaded: bool,
     pub order: Order,
-    places: Vec<Place>,
-    pub open_place: SharedString,
-    search: Entity<Field>,
+    pub places: Vec<Place>,
+    pub visit: Visit,
+    /// Where `Back` goes, the last one first.
+    pub earlier: Vec<Visit>,
+    /// What the catalogue says about the author or series of this page.
+    pub page: Value,
+    pub is_biography_open: bool,
+    /// Of categories and tags the library does not have, by their places.
+    pub names: HashMap<String, String>,
+    pub menu: Menus,
+    pub suggestions: Suggestions,
+    /// Of the catalogue, see `library::Wanted`.
+    pub catalogue_sort: &'static str,
+    pub search: Entity<Field>,
     searching: Task<()>,
     /// What the library has now. `shelf` follows as soon as it is searched.
-    newest: Arc<Shelf>,
+    pub newest: Arc<Shelf>,
     /// The books that match the search, by their place on the shelf.
     pub shown: Vec<usize>,
+    /// All authors, series and so on, if the visit is a list of them.
+    pub values: Vec<Entry>,
     pub chosen: Option<String>,
     /// Where the chosen book is in `shown`.
     pub place: Option<usize>,
     pub details: Option<Details>,
+    /// Whether the details have the whole middle.
+    pub is_book_open: bool,
+    /// A suggested book that is not in the library.
+    pub offered: Option<(String, Map<String, Value>)>,
+    /// Asks the catalogue about the books of the library.
+    pub learning: Option<Task<()>>,
+    pub learned: usize,
     pub books: FocusHandle,
     pub left: FocusHandle,
     pub pictures: HashMap<(Layout, String), Picture>,
@@ -216,14 +241,26 @@ impl LibraryView {
             is_loaded: false,
             order: Order::default(),
             places: Vec::new(),
-            open_place: SharedString::default(),
+            visit: Visit::default(),
+            earlier: Vec::new(),
+            page: Value::Null,
+            is_biography_open: false,
+            names: HashMap::new(),
+            menu: Menus::new(window, cx),
+            suggestions: Suggestions::default(),
+            catalogue_sort: "",
             search,
             searching: Task::ready(()),
             newest: Arc::default(),
             shown: Vec::new(),
+            values: Vec::new(),
             chosen: None,
             place: None,
             details: None,
+            is_book_open: false,
+            offered: None,
+            learning: None,
+            learned: 0,
             books: cx.focus_handle().tab_stop(true),
             left: cx.focus_handle(),
             pictures: HashMap::new(),
@@ -401,8 +438,10 @@ impl LibraryView {
             window,
             cx,
             move |_| Covers::open(&folders, is_online),
-            |view, covers, _, cx| {
+            |view, covers, window, cx| {
                 view.covers = Some(Arc::new(covers));
+                view.learned = 0;
+                view.learn_about_books(window, cx);
                 cx.notify();
             },
         );
@@ -416,12 +455,14 @@ impl LibraryView {
             let places = places(&shelf, library.lists()?);
             Ok((shelf, places))
         };
-        self.ask(window, cx, work, |view, (shelf, places), _, cx| {
+        self.ask(window, cx, work, |view, (shelf, places), window, cx| {
             view.newest = Arc::new(shelf);
-            if !places.iter().any(|place| place.field == view.open_place) {
-                view.open_place = SharedString::default();
+            let is_known = places.iter().any(|it| it.field == view.visit.place);
+            if !is_known && view.visit.page().is_none() {
+                view.visit = Visit::default();
             }
             view.places = places;
+            view.learn_about_books(window, cx);
             view.show_books(cx);
         });
         self.load_details(window, cx);
@@ -431,35 +472,35 @@ impl LibraryView {
     pub fn show_books(&mut self, cx: &mut Context<Self>) {
         let shelf = self.newest.clone();
         let query = self.search.read(cx).text().to_owned();
-        let open_place = self.open_place.clone();
+        let visit = self.visit.clone();
+        let sort = self.catalogue_sort;
         let chosen = self.chosen.clone();
         let looked_for = chosen.clone();
         let covers = self.covers.clone();
-        let asked = covers.clone().filter(|_| open_place == CATALOGUE);
+        let asked = covers.clone().filter(|_| visit.is_catalogue());
         let is_slow = asked.as_ref().is_some_and(|it| !it.catalogue.is_offline());
         self.searching = cx.spawn(async move |view, cx| {
             if is_slow {
                 cx.background_executor().timer(TYPING_PAUSE).await;
             }
             let search = async move {
-                let (shelf, shown, error) = match asked {
-                    Some(covers) => browse(&covers, &query, &shelf),
-                    None => {
-                        let mut shown = shelf.search(&query);
-                        shown.retain(|&book| shelf.books[book].is_on(&open_place));
-                        (shelf, shown, None)
-                    }
+                let found = match asked {
+                    Some(covers) => visit.browse(&covers, &shelf, &query, sort),
+                    None => visit.find(shelf, &query),
                 };
+                let books = &found.shelf.books;
                 let is_chosen =
-                    |&book: &usize| Some(&shelf.books[book].item) == looked_for.as_ref();
-                let place = shown.iter().position(is_chosen);
-                (shelf, shown, place, error)
+                    |&book: &usize| Some(&books[book].item) == looked_for.as_ref();
+                let place = found.shown.iter().position(is_chosen);
+                (found, place)
             };
-            let (shelf, shown, place, error) = cx.background_spawn(search).await;
+            let (found, place) = cx.background_spawn(search).await;
             view.update(cx, |view, cx| {
-                (view.shelf, view.shown, view.place) = (shelf, shown, place);
+                (view.shelf, view.shown) = (found.shelf, found.shown);
+                view.remember_names(&found.values);
+                (view.values, view.place) = (found.values, place);
                 view.is_loaded = true;
-                if let Some(error) = error {
+                if let Some(error) = found.error {
                     view.fail(&error, cx);
                 }
                 if view.chosen != chosen {
@@ -482,13 +523,16 @@ impl LibraryView {
         &mut self,
         search: &Entity<Field>,
         event: &FieldEvent,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if matches!(event, FieldEvent::Changed) {
             search.update(cx, |search, _| search.mark_saved());
             self.scroll.scroll_to_item(0, ScrollStrategy::Top);
             self.show_books(cx);
+            self.suggest(cx);
+        } else if search.read(cx).focus.is_focused(window) {
+            self.take_suggestion(window, cx);
         }
     }
 
@@ -531,7 +575,17 @@ impl LibraryView {
         cx.notify();
     }
 
-    fn load_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Reads the chosen book, or shows all about it if it has no file.
+    pub fn open_chosen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let book = self.place.and_then(|place| self.shown.get(place));
+        if book.is_some_and(|&book| self.shelf.books[book].has_file) {
+            return self.read(window, cx);
+        }
+        self.is_book_open = book.is_some();
+        cx.notify();
+    }
+
+    pub fn load_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(item) = self.chosen.clone() else {
             return;
         };
@@ -629,6 +683,7 @@ impl LibraryView {
     pub fn close_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.save_details(window, cx);
         self.drop_details(cx);
+        self.is_book_open = false;
         (self.chosen, self.place) = (None, None);
         if !self.search.read(cx).focus.is_focused(window) {
             window.focus(&self.books, cx);
@@ -860,10 +915,20 @@ impl LibraryView {
         if self.settings.is_open {
             return self.close_settings(window, cx);
         }
+        if self.close_choice(window, cx) {
+            return;
+        }
+        if self.suggestions.is_open() {
+            return self.suggestions.close();
+        }
         let details = self.details.as_mut();
         if let Some(details) = details.filter(|it| it.is_menu_open) {
             details.is_menu_open = false;
             return;
+        }
+        if self.is_book_open {
+            self.is_book_open = false;
+            return window.focus(&self.books, cx);
         }
         let is_searching = self.search.read(cx).focus.is_focused(window);
         match is_searching {
@@ -880,32 +945,37 @@ impl LibraryView {
     ) {
         let is_searching = self.search.read(cx).focus.is_focused(window);
         let key = event.keystroke.key.as_str();
-        if is_searching && key == "down" {
-            window.focus(&self.books, cx);
-            return self.choose(self.place.unwrap_or(0), window, cx);
+        if is_searching && ["up", "down"].contains(&key) {
+            let is_down = key == "down";
+            if self.suggestions.is_open() && self.move_suggestion(is_down, cx) {
+                return;
+            }
+            if is_down {
+                window.focus(&self.books, cx);
+                self.choose(self.place.unwrap_or(0), window, cx);
+            }
+            return;
         }
-        if !self.books.is_focused(window) || self.shown.is_empty() {
+        if !self.books.is_focused(window) || self.is_book_open {
+            return;
+        }
+        if !self.values.is_empty() {
+            return self.index_pressed(event, cx);
+        }
+        if self.shown.is_empty() {
             return;
         }
 
         if key == "enter" {
-            return self.read(window, cx);
+            return self.open_chosen(window, cx);
         }
 
         let columns = match self.layout {
-            Layout::Covers => self.columns as isize,
+            Layout::Covers => self.columns,
             Layout::Table => 1,
         };
-        let step = match key {
-            "left" => -1,
-            "right" => 1,
-            "up" => -columns,
-            "down" => columns,
-            "pageup" => -(self.visible.len() as isize),
-            "pagedown" => self.visible.len() as isize,
-            "home" => isize::MIN,
-            "end" => isize::MAX,
-            _ => return,
+        let Some(step) = self.step(key, columns) else {
+            return;
         };
         let last = self.shown.len() - 1;
         let next = self
@@ -981,16 +1051,23 @@ impl LibraryView {
                 Some((_, _, picture)) => picture,
                 None if field.is_empty() => icon!("library"),
                 None if field == CATALOGUE => icon!("search"),
-                None => icon!("list"),
+                None => match Visit::to(field.clone()).index() {
+                    Some(kind) => picture(kind),
+                    None => icon!("list"),
+                },
             };
-            let is_first_list = self.first_list() == Some(&field);
-            let heading = is_first_list.then(|| {
+            let heading = match field.as_ref() {
+                _ if self.first_list() == Some(&field) => Some(TEXTS.lists),
+                "author" => Some(TEXTS.browse),
+                _ => None,
+            };
+            let heading = heading.map(|text| {
                 let heading = div().pt_5().pb_1().px(px(10.0)).text_xs();
-                heading.text_color(theme.muted).child(TEXTS.lists)
+                heading.text_color(theme.muted).child(text)
             });
-            let is_open = field == self.open_place && !self.settings.is_open;
+            let is_open = field == self.visit.place && !self.settings.is_open;
             let color = if is_open { theme.accent } else { theme.muted };
-            let count = (field != CATALOGUE).then(|| count.to_string());
+            let count = count.map(|count| count.to_string());
             let label = match &count {
                 Some(count) => format!("{name}, {count}"),
                 None => name.to_string(),
@@ -1038,68 +1115,54 @@ impl LibraryView {
             .child(div().pt_2().flex().child(settings))
     }
 
-    pub fn open_place(&mut self, field: SharedString, cx: &mut Context<Self>) {
-        self.leave_settings(cx);
-        self.open_place = field;
-        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
-        self.show_books(cx);
-        cx.notify();
-    }
-
     fn first_list(&self) -> Option<&SharedString> {
         let mut fields = self.places.iter().map(|place| &place.field);
         fields.find(|field| field.starts_with("list:"))
     }
 
-    fn head(&self, theme: Theme, cx: &Context<Self>) -> Div {
-        let open = self.places.iter().find(|it| it.field == self.open_place);
-        let name = open.map_or(TEXTS.all_books.into(), |place| place.name.clone());
-        let layouts = [
-            (Layout::Covers, TEXTS.covers, icon!("layout-grid")),
-            (Layout::Table, TEXTS.table, icon!("rows-3")),
-        ];
-        let layouts = layouts.map(|(layout, label, picture)| {
-            theme
-                .icon_button(label, label, picture, self.layout == layout)
-                .on_click(cx.listener(move |view, _, _, cx| view.show_as(layout, cx)))
-        });
+    fn head(&self, theme: Theme, window: &Window, cx: &Context<Self>) -> Div {
         let add = theme.icon_button("add", TEXTS.add_books, icon!("plus"), false);
+        let count = match self.visit.index() {
+            Some(_) => self.values.len(),
+            None => self.shown.len(),
+        };
+        let has_count = !self.visit.is_catalogue();
+        let count = has_count.then(|| {
+            let count = div().text_color(theme.muted).child(count.to_string());
+            count.flex_none()
+        });
+        let name = div()
+            .font_family(SERIF)
+            .text_size(px(28.0))
+            .line_height(px(36.0))
+            .truncate()
+            .child(self.place_name());
+        let name = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_baseline()
+            .gap_3()
+            .child(name);
+        let search = div()
+            .relative()
+            .w(relative(0.3))
+            .min_w(px(120.0))
+            .max_w(px(260.0))
+            .mr_2()
+            .child(self.search.clone())
+            .children(self.suggestion_list(theme, window, cx));
         div()
             .flex()
             .items_center()
             .gap_1()
             .px(px(GAP))
-            .py_5()
+            .pt_5()
+            .pb_3()
             .child(self.left_button(theme, cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_baseline()
-                    .gap_3()
-                    .child(
-                        div()
-                            .font_family(SERIF)
-                            .text_size(px(28.0))
-                            .line_height(px(36.0))
-                            .truncate()
-                            .child(name),
-                    )
-                    .children((self.open_place != CATALOGUE).then(|| {
-                        let count = self.shown.len().to_string();
-                        div().text_color(theme.muted).child(count)
-                    })),
-            )
-            .child(
-                div()
-                    .w(relative(0.3))
-                    .min_w(px(120.0))
-                    .max_w(px(220.0))
-                    .mr_2()
-                    .child(self.search.clone()),
-            )
-            .children(layouts)
+            .children(self.back_button(theme, cx))
+            .child(name.children(count))
+            .child(search)
             .child(add.on_click(cx.listener(|view, _, window, cx| {
                 view.ask_for_files(&Add, window, cx);
             })))
@@ -1122,13 +1185,34 @@ impl LibraryView {
             return self.with_edges(area, theme, window, cx);
         }
 
-        let books = self.all_books(window, cx);
-        let details = self.details.as_ref();
-        let details = details.map(|details| details.render(right, window, cx));
         let middle = div().flex_1().min_w_0().h_full().flex().flex_col();
-        let area = area
-            .child(middle.child(self.head(theme, cx)).child(books))
-            .children(details);
+        let facts = self.facts();
+        if self.is_book_open
+            && let Some(details) = &self.details
+        {
+            let buttons = div().flex().px(px(GAP)).pt_5();
+            let buttons = buttons.child(self.left_button(theme, cx));
+            let buttons = buttons.children(self.back_button(theme, cx));
+            let buttons = buttons.child(div().flex_1());
+            let buttons = buttons.child(details.menu(theme, true, cx));
+            let page = details.page(&facts, window, cx);
+            let area = area.child(middle.child(buttons).child(page));
+            return self.with_edges(area, theme, window, cx);
+        }
+
+        let books = match self.visit.index() {
+            Some(_) => self.index(window, cx),
+            None => self.all_books(window, cx),
+        };
+        let details = self.details.as_ref();
+        let details = details.map(|details| details.render(&facts, right, window, cx));
+        let is_list = self.visit.index().is_none();
+        let middle = middle
+            .child(self.head(theme, window, cx))
+            .children(self.page_head(theme, cx))
+            .children(is_list.then(|| self.tool_row(theme, window, cx)))
+            .child(books);
+        let area = area.child(middle).children(details);
         self.with_edges(area, theme, window, cx)
     }
 
@@ -1216,9 +1300,14 @@ impl Render for LibraryView {
             .on_action(cx.listener(Self::ask_for_files))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::leave))
+            .on_action(cx.listener(Self::back))
             .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(Self::toggle_left))
             .on_key_down(cx.listener(Self::pressed))
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|view, _, window, cx| view.back(&Back, window, cx)),
+            )
             .on_drop(cx.listener(|view, dropped: &ExternalPaths, window, cx| {
                 view.add(dropped.paths().to_vec(), window, cx);
             }))
@@ -1228,35 +1317,23 @@ impl Render for LibraryView {
     }
 }
 
-/// What the catalogue finds, all of it in the order it is shown, or why it cannot.
-fn browse(
-    covers: &Covers,
-    query: &str,
-    own: &Shelf,
-) -> (Arc<Shelf>, Vec<usize>, Option<anyhow::Error>) {
-    let (found, error) = match covers.catalogue.browse(query, TEXTS.language) {
-        Ok(found) => (found, None),
-        Err(error) => (Vec::new(), Some(error)),
-    };
-    let shelf = Shelf::of_catalogue(found, own);
-    let shown = (0..shelf.books.len()).collect();
-    (Arc::new(shelf), shown, error)
-}
-
-/// All books, the shelves and the lists that have books.
+/// All books, the shelves, the pages and the lists that have books.
 fn places(shelf: &Shelf, lists: BTreeMap<String, String>) -> Vec<Place> {
     let shelves = TEXTS.shelves();
     let shelves = shelves.map(|(field, name, _)| (field.into(), name.into()));
     let place = |(field, name): (String, String)| {
-        let count = shelf.books.iter().filter(|book| book.is_on(&field)).count();
+        let is_shelf = field != CATALOGUE && !PAGES.map(Kind::name).contains(&&*field);
+        let count =
+            is_shelf.then(|| shelf.books.iter().filter(|it| it.is_on(&field)).count());
         let (field, name) = (field.into(), name.into());
         Place { field, name, count }
     };
+    let pages = PAGES.map(|kind| (kind.name().into(), TEXTS.kinds(kind).into()));
     let all = [(String::new(), TEXTS.all_books.into())];
     let catalogue = [(CATALOGUE.into(), TEXTS.catalogue.into())];
     let all = all.into_iter().chain(catalogue);
-    let places = all.chain(shelves).chain(lists).map(place);
-    let is_shown = |it: &Place| it.count > 0 || !it.field.starts_with("list:");
+    let places = all.chain(shelves).chain(pages).chain(lists).map(place);
+    let is_shown = |it: &Place| it.count != Some(0) || !it.field.starts_with("list:");
     places.filter(is_shown).collect()
 }
 
@@ -1325,7 +1402,7 @@ pub mod tests {
         }
     }
 
-    fn titles(view: &LibraryView) -> Vec<&str> {
+    pub fn titles(view: &LibraryView) -> Vec<&str> {
         let books = view.shown.iter().map(|&book| &view.shelf.books[book]);
         books.map(|book| book.title.as_str()).collect()
     }
@@ -1347,7 +1424,7 @@ pub mod tests {
 
         cx.simulate_input("mom");
         wait(&view, cx, |view| titles(view) == ["Momo"]);
-        cx.simulate_keystrokes("down");
+        cx.simulate_keystrokes("enter down");
         wait(&view, cx, |view| view.details.is_some());
         cx.simulate_keystrokes("delete");
         wait(&view, cx, |view| {

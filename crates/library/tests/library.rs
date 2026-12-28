@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 use library::{
-    Change, Cover, FileState, Found, Library, Order, Store, find_books, list, new_item,
+    About, Change, Cover, FileState, Found, Kind, Library, Order, Store, Tag, find_books,
+    list, matches, new_item,
 };
 use rusqlite::Connection;
 use serde_json::{Map, Value, json};
@@ -744,7 +745,11 @@ fn calibre(folder: &TempDir) -> PathBuf {
     let database = Connection::open(root.join("metadata.db")).unwrap();
     database
         .execute_batch(
-            "CREATE TABLE books (id INTEGER PRIMARY KEY, title, path, timestamp);
+            "CREATE TABLE books (
+                 id INTEGER PRIMARY KEY, title, path, timestamp, series_index
+             );
+             CREATE TABLE series (id INTEGER PRIMARY KEY, name);
+             CREATE TABLE books_series_link (id INTEGER PRIMARY KEY, book, series);
              CREATE TABLE authors (id INTEGER PRIMARY KEY, name);
              CREATE TABLE books_authors_link (id INTEGER PRIMARY KEY, book, author);
              CREATE TABLE tags (id INTEGER PRIMARY KEY, name);
@@ -754,8 +759,10 @@ fn calibre(folder: &TempDir) -> PathBuf {
              CREATE TABLE identifiers (id INTEGER PRIMARY KEY, book, type, val);
              CREATE TABLE data (id INTEGER PRIMARY KEY, book, format, name);
              INSERT INTO books VALUES
-                 (1, 'Salt', 'Ada/Salt (1)', '2024-01-02 03:04:05.678+00:00'),
-                 (2, 'Trap', '..', '0101-01-01 00:00:00+00:00');
+                 (1, 'Salt', 'Ada/Salt (1)', '2024-01-02 03:04:05.678+00:00', 2.0),
+                 (2, 'Trap', '..', '0101-01-01 00:00:00+00:00', 1.0);
+             INSERT INTO series VALUES (1, 'Shores');
+             INSERT INTO books_series_link VALUES (1, 1, 1);
              INSERT INTO authors VALUES (1, 'Ada Lindholm'), (2, 'Weber| Jonas');
              INSERT INTO books_authors_link VALUES (1, 1, 2), (2, 1, 1);
              INSERT INTO tags VALUES (1, 'Sea');
@@ -785,8 +792,12 @@ fn imports_calibre_without_changing_it() {
         let salt = library.store.item(&items[0]).unwrap();
         assert_eq!(salt["author"], "Weber, Jonas, Ada Lindholm");
         assert_eq!(
-            (&salt["rating"], &salt["list:sea"]),
+            (&salt["rating"], &salt["tag:sea"]),
             (&5.into(), &"Sea".into())
+        );
+        assert_eq!(
+            (&salt["series"], &salt["volume"]),
+            (&"Shores".into(), &2.into())
         );
         assert_eq!(salt["added"], 1_704_164_645_000_i64);
         assert_eq!(salt["isbn"], "9783161484100");
@@ -839,4 +850,71 @@ fn json_has_all_items_of_a_large_library() {
 
     let exported: Value = serde_json::from_str(&library.export_json().unwrap()).unwrap();
     assert_eq!(exported.as_object().unwrap().len(), 20);
+}
+
+#[test]
+fn what_the_user_wrote_counts_more_than_the_catalogue() {
+    let (folder, mut library) = new_library();
+    let dune = json!({
+        "title": "Dune", "author": "Frank Herbert", "language": "en-US", "rating": 5,
+    });
+    let mut change = |fields: Value| {
+        set(&mut library, "work:7", fields);
+        library.shelf(Order::Title).unwrap()
+    };
+    change(dune);
+    let tag = |slug: &str, category: &str| Tag {
+        slug: slug.into(),
+        label: slug.to_uppercase(),
+        category: category.into(),
+    };
+    let tags = vec![tag("space", "theme"), tag("fantasy", "genre")];
+    let about = About {
+        series: "Dune Saga".into(),
+        volume: 1,
+        tags: tags.iter().map(|tag| tag.slug.clone()).collect(),
+        year: 1965,
+        ..About::default()
+    };
+    let other = open(&folder);
+    assert_eq!(other.unknown("en").unwrap(), [7]);
+    other.learn("en", &[(7, (about, tags))]).unwrap();
+    assert!(other.unknown("en").unwrap().is_empty());
+    assert_eq!(
+        other.unknown("de").unwrap(),
+        [7],
+        "labels are in one language"
+    );
+
+    let shelf = change(json!({}));
+    let book = &shelf.books[0];
+    let places = [
+        "author:Frank Herbert",
+        "series:Dune Saga",
+        "category:fantasy",
+        "tag:space",
+        "language:en",
+        "decade:1960",
+        "rating:5",
+    ];
+    assert!(places.iter().all(|place| book.is_on(place)));
+    assert!(!book.is_on("decade:1970"));
+    assert_eq!(shelf.values(Kind::Category, &[0])[0].label, "FANTASY");
+    assert_eq!(shelf.values(Kind::Tag, &[0]).len(), 1);
+    assert_eq!(shelf.named("herb", 5)[0].value, "Frank Herbert");
+    assert_eq!(shelf.search("saga"), [0]);
+
+    let (own, name) = library::tag("Beach  reads");
+    let shelf = change(json!({ "tag:space": "", own: name, "series": "Mine" }));
+    let book = &shelf.books[0];
+    assert!(book.is_on("tag:beach-reads") && !book.is_on("tag:space"));
+    assert_eq!((book.series.as_str(), book.volume), ("Mine", 0));
+    assert_eq!(shelf.label(Kind::Tag, "beach-reads"), "Beach reads");
+
+    let filter = |places: &[&str]| places.iter().map(|it| (*it).into()).collect();
+    assert!(matches(
+        book,
+        &filter(&["rating:4", "rating:5", "language:en"])
+    ));
+    assert!(!matches(book, &filter(&["rating:5", "language:de"])));
 }

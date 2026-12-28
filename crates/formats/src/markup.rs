@@ -106,9 +106,13 @@ pub fn read(source: &str, mut visit: impl FnMut(Node)) -> Result<()> {
                 count += 1;
                 ensure!(open.len() < MAX_DEPTH, "Elements are nested too deeply");
                 ensure!(count <= MAX_ELEMENTS, "Too many elements");
+                // In EPUB 3 a value is between the tags, where HTML has none.
+                let has_value = name == "meta"
+                    && element.get("property").is_some()
+                    && element.get("content").is_none();
                 visit(Node::Open(element));
 
-                if is_empty || VOID.contains(&&*name) {
+                if is_empty || VOID.contains(&&*name) && !has_value {
                     visit(Node::Close);
                     continue;
                 }
