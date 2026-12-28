@@ -14,7 +14,7 @@ VersionInfoVersion={#Version}
 VersionInfoDescription=Shelf Setup
 SourceDir=..
 OutputDir=dist
-OutputBaseFilename=shelf-books-{#Version}-windows-x64-setup
+OutputBaseFilename=shelf-books-windows-x64-setup
 DefaultDirName={autopf}\Shelf
 DisableProgramGroupPage=yes
 ; For one user, so nobody has to run it as administrator.
