@@ -41,6 +41,7 @@ mod measure;
 mod pages;
 mod places;
 mod reader;
+mod recommendations;
 mod settings;
 mod sides;
 mod suggestions;

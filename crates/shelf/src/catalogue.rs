@@ -162,6 +162,7 @@ impl LibraryView {
             volume,
             tags,
             author_ids: authors,
+            reason: self.reasons.get(&details.item).cloned(),
             language,
         }
     }

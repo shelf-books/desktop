@@ -14,6 +14,7 @@ use crate::{
     pages::{self, Look, PageStyle, Typesetter},
     places::{BACK_KEY, Back, PAGES, Visit, picture},
     reader::{Reader, ReaderEvent, Request},
+    recommendations::{FOR_YOU, recommended},
     settings::{OpenSettings, SettingsPage},
     sides::ToggleLeft,
     suggestions::Suggestions,
@@ -142,6 +143,8 @@ pub enum Message {
     Failed(SharedString),
     Done(SharedString),
     Removed,
+    /// A suggestion the user does not want.
+    Dismissed,
 }
 
 pub struct LibraryView {
@@ -161,6 +164,8 @@ pub struct LibraryView {
     /// What the catalogue says about the author or series of this page.
     pub page: Value,
     pub is_biography_open: bool,
+    /// Why books are suggested, by their items.
+    pub reasons: HashMap<String, SharedString>,
     /// Of categories and tags the library does not have, by their places.
     pub names: HashMap<String, String>,
     pub menu: Menus,
@@ -245,6 +250,7 @@ impl LibraryView {
             earlier: Vec::new(),
             page: Value::Null,
             is_biography_open: false,
+            reasons: HashMap::new(),
             names: HashMap::new(),
             menu: Menus::new(window, cx),
             suggestions: Suggestions::default(),
@@ -479,12 +485,21 @@ impl LibraryView {
         let covers = self.covers.clone();
         let asked = covers.clone().filter(|_| visit.is_catalogue());
         let is_slow = asked.as_ref().is_some_and(|it| !it.catalogue.is_offline());
+        let librarian = self.librarian.clone();
         self.searching = cx.spawn(async move |view, cx| {
             if is_slow {
                 cx.background_executor().timer(TYPING_PAUSE).await;
             }
+            let own = match visit.is_for_you() {
+                true => librarian.ask(|library| library.own_books()).await,
+                false => Ok(Vec::new()),
+            };
             let search = async move {
                 let found = match asked {
+                    Some(covers) if visit.is_for_you() => match own {
+                        Ok(own) => recommended(&covers, &own, &shelf, &query),
+                        Err(error) => error.into(),
+                    },
                     Some(covers) => visit.browse(&covers, &shelf, &query, sort),
                     None => visit.find(shelf, &query),
                 };
@@ -499,6 +514,7 @@ impl LibraryView {
                 (view.shelf, view.shown) = (found.shelf, found.shown);
                 view.remember_names(&found.values);
                 (view.values, view.place) = (found.values, place);
+                view.reasons = found.reasons;
                 view.is_loaded = true;
                 if let Some(error) = found.error {
                     view.fail(&error, cx);
@@ -595,7 +611,8 @@ impl LibraryView {
             if view.chosen.as_ref() != Some(&item) {
                 return;
             }
-            let is_new = fields.contains_key("removed") || fields.is_empty();
+            // Only a mark that it is not wanted does not make it a book of the user.
+            let is_new = fields.contains_key("removed") || !fields.contains_key("title");
             let shown = view
                 .details
                 .as_ref()
@@ -782,7 +799,7 @@ impl LibraryView {
         self.edit(window, cx, |library| library.undo().map(drop));
     }
 
-    fn edit(
+    pub fn edit(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1051,6 +1068,7 @@ impl LibraryView {
                 Some((_, _, picture)) => picture,
                 None if field.is_empty() => icon!("library"),
                 None if field == CATALOGUE => icon!("search"),
+                None if field == FOR_YOU => icon!("compass"),
                 None => match Visit::to(field.clone()).index() {
                     Some(kind) => picture(kind),
                     None => icon!("list"),
@@ -1224,6 +1242,7 @@ impl LibraryView {
                 text.clone()
             }
             Message::Removed => TEXTS.removed.into(),
+            Message::Dismissed => TEXTS.dismissed.into(),
         };
         let button = match message {
             Message::Working(_) | Message::Done(_) => None,
@@ -1235,7 +1254,7 @@ impl LibraryView {
                     cx.notify();
                 })))
             }
-            Message::Removed => {
+            Message::Removed | Message::Dismissed => {
                 let undo = theme.button("undo", TEXTS.undo, false).child(TEXTS.undo);
                 let undo = undo.text_color(theme.accent);
                 Some(undo.on_click(cx.listener(|view, _, window, cx| {
@@ -1322,7 +1341,8 @@ fn places(shelf: &Shelf, lists: BTreeMap<String, String>) -> Vec<Place> {
     let shelves = TEXTS.shelves();
     let shelves = shelves.map(|(field, name, _)| (field.into(), name.into()));
     let place = |(field, name): (String, String)| {
-        let is_shelf = field != CATALOGUE && !PAGES.map(Kind::name).contains(&&*field);
+        let is_shelf = ![CATALOGUE, FOR_YOU].contains(&&*field)
+            && !PAGES.map(Kind::name).contains(&&*field);
         let count =
             is_shelf.then(|| shelf.books.iter().filter(|it| it.is_on(&field)).count());
         let (field, name) = (field.into(), name.into());
@@ -1330,7 +1350,10 @@ fn places(shelf: &Shelf, lists: BTreeMap<String, String>) -> Vec<Place> {
     };
     let pages = PAGES.map(|kind| (kind.name().into(), TEXTS.kinds(kind).into()));
     let all = [(String::new(), TEXTS.all_books.into())];
-    let catalogue = [(CATALOGUE.into(), TEXTS.catalogue.into())];
+    let catalogue = [
+        (CATALOGUE.into(), TEXTS.catalogue.into()),
+        (FOR_YOU.into(), TEXTS.for_you.into()),
+    ];
     let all = all.into_iter().chain(catalogue);
     let places = all.chain(shelves).chain(pages).chain(lists).map(place);
     let is_shown = |it: &Place| it.count != Some(0) || !it.field.starts_with("list:");

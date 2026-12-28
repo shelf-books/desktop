@@ -35,6 +35,8 @@ pub struct Facts {
     pub tags: Vec<Tag>,
     pub author_ids: Vec<(String, Option<u32>)>,
     pub language: String,
+    /// Why it is suggested.
+    pub reason: Option<SharedString>,
 }
 
 /// What is known about the chosen book.
@@ -175,6 +177,7 @@ impl Details {
         let mut all = self.fields.clone();
         all.insert("added".into(), Timestamp::now().as_millisecond().into());
         all.insert("removed".into(), Value::Null);
+        all.insert("dismissed".into(), Value::Null);
         all.extend(set);
         all
     }
@@ -221,7 +224,7 @@ impl Details {
                     .child(title_line.line_height(px(26.0)).child(title.to_owned()))
                     .child(self.authors(facts, theme, cx).justify_center()),
             )
-            .children(self.read_button(theme, cx))
+            .children(self.read_button(facts, theme, cx))
             .child(self.shelves(theme, cx))
             .child(self.stars(theme, cx))
             .children(self.links(facts, theme, cx))
@@ -249,7 +252,7 @@ impl Details {
             .flex_col()
             .items_center()
             .child(cover(theme, &self.cover, title, author, LARGE_COVER_WIDTH))
-            .children(self.read_button(theme, cx))
+            .children(self.read_button(facts, theme, cx))
             .child(self.shelves(theme, cx))
             .child(self.stars(theme, cx))
             .child(
@@ -394,13 +397,26 @@ impl Details {
     }
 
     /// Adds a new book. None for a book without a file.
-    fn read_button(&self, theme: Theme, cx: &Context<LibraryView>) -> Option<Div> {
+    fn read_button(
+        &self,
+        facts: &Facts,
+        theme: Theme,
+        cx: &Context<LibraryView>,
+    ) -> Option<Div> {
         if self.is_new {
             let add = theme.main_button("add", TEXTS.add_book);
             let add = add.on_click(cx.listener(|view, _, window, cx| {
                 view.change(json!({}), window, cx);
             }));
-            return Some(div().pt_5().flex().justify_center().child(add));
+            let add = div().pt_5().flex().justify_center().gap_1().child(add);
+            let Some(reason) = facts.reason.clone() else {
+                return Some(add);
+            };
+            let dismiss = theme
+                .icon_button("dismiss", TEXTS.dismiss, icon!("thumbs-down"), false)
+                .on_click(cx.listener(|view, _, window, cx| view.dismiss(window, cx)));
+            let reason = div().pt_3().text_center().child(reason);
+            return Some(div().child(reason).child(add.child(dismiss)));
         }
         self.fields.get("file")?;
         let part = self.fields.get("position").and_then(|it| it.get("part"));

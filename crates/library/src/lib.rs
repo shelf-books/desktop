@@ -247,7 +247,8 @@ impl Library {
         let known = self.store.item(&change.item)?;
         let old = |name: &String| known.get(name).cloned().unwrap_or_default();
         let set = if known.is_empty() {
-            fields(json!({ "removed": true }))
+            // It may only have become known because it was not wanted.
+            fields(json!({ "removed": true, "dismissed": null }))
         } else {
             let names = change.set.keys();
             names.map(|name| (name.clone(), old(name))).collect()

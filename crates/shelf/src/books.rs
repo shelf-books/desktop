@@ -30,6 +30,8 @@ const COVER_WIDTH: f32 = 150.0;
 /// Enough for almost all windows, so covers stay sharp.
 const LOADED_COVER_WIDTH: f32 = 168.0;
 const CAPTION_HEIGHT: f32 = 72.0;
+/// With the reason why a book is suggested.
+const REASON_HEIGHT: f32 = 124.0;
 const SMALL_COVER_WIDTH: f32 = 18.0;
 const ROW_HEIGHT: f32 = 36.0;
 
@@ -229,6 +231,9 @@ impl LibraryView {
             let clear = div().flex().ml(px(-10.0)).pt_2().child(clear);
             return middle.child(TEXTS.nothing).child(clear);
         }
+        if self.visit.is_for_you() && self.search.read(cx).text().is_empty() {
+            return middle.child(TEXTS.no_suggestions);
+        }
         if self.visit.is_catalogue() {
             return middle.child(TEXTS.nothing);
         }
@@ -306,6 +311,14 @@ impl LibraryView {
             true => format!("{} {}", TEXTS.volume, book.volume),
             false => book.author.clone(),
         };
+        let reason = self.reasons.get(&book.item).map(|reason| {
+            let line = div().pt_1().text_xs().line_height(px(16.0));
+            line.line_clamp(3).text_ellipsis().child(reason.clone())
+        });
+        let height = match self.reasons.is_empty() {
+            true => CAPTION_HEIGHT,
+            false => REASON_HEIGHT,
+        };
         let is_known = self.visit.is_catalogue() && book.added > 0;
         let mark = is_known.then(|| {
             let mark = icon(icon!("check"), theme.on_accent).size(px(14.0));
@@ -337,7 +350,7 @@ impl LibraryView {
             )
             .child(
                 div()
-                    .h(px(CAPTION_HEIGHT))
+                    .h(px(height))
                     .pt_2()
                     .child(
                         div()
@@ -347,7 +360,8 @@ impl LibraryView {
                             .text_ellipsis()
                             .child(SharedString::from(&book.title)),
                     )
-                    .child(author.text_color(theme.muted).child(below)),
+                    .child(author.text_color(theme.muted).child(below))
+                    .children(reason),
             )
     }
 
