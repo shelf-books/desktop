@@ -137,7 +137,7 @@ impl Details {
         window: &mut Window,
         cx: &mut Context<LibraryView>,
     ) -> Stateful<Div> {
-        let theme = Theme::of(window);
+        let theme = Theme::of(window, cx);
         let (title, author) = (self.text("title"), self.text("author"));
         let added = self.fields.get("added").and_then(Value::as_i64);
         let added = added.map(|time| {
@@ -360,7 +360,7 @@ fn quiet(input: Entity<Field>) -> Div {
     div().mx(px(-10.0)).child(input)
 }
 
-fn labelled(theme: Theme, label: &'static str, value: impl IntoElement) -> Div {
+pub fn labelled(theme: Theme, label: &'static str, value: impl IntoElement) -> Div {
     let label = div().w(px(104.0)).text_color(theme.muted).child(label);
     let value = div().flex_1().child(value);
     div()

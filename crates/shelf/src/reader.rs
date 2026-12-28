@@ -578,7 +578,7 @@ impl Reader {
         let mut area = window.viewport_size();
         area.width -= self.panel_width();
         let look = self.typesetter.style.look;
-        let theme = look.colors.map_or(Theme::of(window), Colors::theme);
+        let theme = look.colors.map_or(Theme::of(window, cx), Colors::theme);
         let style = PageStyle::new(area, look, theme);
         if style != self.typesetter.style {
             self.typesetter.style = style;
@@ -1527,7 +1527,7 @@ mod tests {
         let (reader, cx) = cx.add_window_view(|window, cx| {
             let text_system = cx.text_system().clone();
             load_book_fonts(&text_system);
-            let (theme, look) = (Theme::of(window), Look::default());
+            let (theme, look) = (Theme::of(window, cx), Look::default());
             let opened = request.open(|book| Typesetter {
                 book: Arc::new(book),
                 text_system,

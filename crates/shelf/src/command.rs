@@ -3,7 +3,7 @@
 
 //! The command line, which does the same as the app without a window.
 
-use crate::folders::Folders;
+use crate::{folders::Folders, settings::Settings};
 use anyhow::{Context, Result};
 use library::{Catalogue, Find, Library, Order, find_books};
 use std::{
@@ -23,7 +23,8 @@ Without a command, the app opens.
 Commands:
   import [--offline] PATH...  Add books, folders of books, a Calibre folder, or a CSV
                               file by Goodreads, StoryGraph or Shelf. With --offline,
-                              books are not looked up on shlf.bid
+                              or if the settings say so, books are not looked up
+                              on shlf.bid
   export FILE                 Write all books to a new .csv or .json file, or as JSON
                               to the standard output if FILE is -
   check                       Find books whose file is missing, changed or broken
@@ -59,7 +60,8 @@ pub fn import(arguments: &[OsString]) -> Result<ExitCode> {
 
     let folders = Folders::of_system()?;
     let catalogue = Catalogue::new(folders.cache.join("answers"));
-    let find = |isbn: &str, title: &str, author: &str| match options.is_empty() {
+    let is_online = options.is_empty() && Settings::read(&folders.settings()).is_online;
+    let find = |isbn: &str, title: &str, author: &str| match is_online {
         true => catalogue.find(isbn, title, author),
         false => None,
     };

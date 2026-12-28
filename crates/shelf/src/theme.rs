@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 use gpui::{
-    App, BoxShadow, Context, Div, ElementId, Rgba, Role, SharedString, Stateful, Svg,
-    TextSystem, Window, WindowAppearance, black, div, prelude::*, px, rgb, svg,
+    App, BoxShadow, Context, Div, ElementId, Global, Rgba, Role, SharedString, Stateful,
+    Svg, TextSystem, Window, WindowAppearance, black, div, prelude::*, px, rgb, svg,
 };
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -58,9 +58,27 @@ impl Colors {
     }
 }
 
+/// What the user chose for the window. None follows the system.
+struct Chosen(Option<Colors>);
+
+impl Global for Chosen {}
+
+/// Also for the frame of the window, where the system allows it.
+pub fn choose_colors(colors: Option<Colors>, cx: &mut App) {
+    cx.set_window_appearance(colors.map(|colors| match colors {
+        Colors::Dark => WindowAppearance::Dark,
+        Colors::Light | Colors::Sepia => WindowAppearance::Light,
+    }));
+    cx.set_global(Chosen(colors));
+    cx.refresh_windows();
+}
+
 impl Theme {
-    pub fn of(window: &Window) -> Theme {
+    pub fn of(window: &Window, cx: &App) -> Theme {
         use WindowAppearance::{Dark, VibrantDark};
+        if let Some(Chosen(Some(colors))) = cx.try_global() {
+            return colors.theme();
+        }
         match window.appearance() {
             Dark | VibrantDark => Colors::Dark.theme(),
             _ => Colors::Light.theme(),
