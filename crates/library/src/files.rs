@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     fs::{self, File},
-    io::{self, Read},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -529,6 +529,20 @@ pub(crate) fn open_index(path: &Path) -> Result<Connection> {
          ) WITHOUT ROWID;",
     )?;
     Ok(connection)
+}
+
+/// Writes a whole file or changes nothing.
+pub fn replace_file(path: &Path, content: &[u8]) -> Result<()> {
+    let folder = path.parent().context("The file has no folder")?;
+    let mut new = NamedTempFile::new_in(folder)?;
+    new.write_all(content)?;
+    let new = new.into_temp_path().keep()?;
+    // Not `persist`, which fails on Windows while another program reads the old file.
+    let result = fs::rename(&new, path);
+    if result.is_err() {
+        _ = fs::remove_file(new);
+    }
+    Ok(result?)
 }
 
 pub(crate) fn read(path: &Path, limit: u64) -> Result<Vec<u8>> {

@@ -13,14 +13,14 @@ use crate::{
     texts::TEXTS,
     theme::{Colors, GAP, SERIF, Theme, choose_colors, icon},
 };
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Result, ensure};
 use gpui::{
     App, Bounds, Context, Div, ElementId, FocusHandle, FontWeight, PathPromptOptions,
     Pixels, Role, ScrollHandle, SharedString, Size, Stateful, Task, Window, WindowBounds,
     actions, div, point, prelude::*, px, size,
 };
 use jiff::ZonedDateTime;
-use library::{Find, Library, Sort};
+use library::{Find, Library, Sort, replace_file};
 use serde::{Deserialize, Serialize};
 use std::{
     cell::Cell,
@@ -32,7 +32,6 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tempfile::NamedTempFile;
 
 pub const SMALLEST_WINDOW: Size<Pixels> = Size {
     width: px(960.0),
@@ -132,11 +131,7 @@ impl Settings {
     }
 
     fn write(&self, file: &Path) -> Result<()> {
-        let folder = file.parent().context("no folder for settings")?;
-        let mut new = NamedTempFile::new_in(folder)?;
-        serde_json::to_writer_pretty(&mut new, self)?;
-        new.persist(file)?;
-        Ok(())
+        replace_file(file, &serde_json::to_vec_pretty(self)?)
     }
 }
 
