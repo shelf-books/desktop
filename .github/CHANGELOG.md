@@ -17,7 +17,14 @@ There is no release yet. What the first one will have:
 - **Catalogue**: search millions of books on [shlf.bid](https://shlf.bid), see description,
   series and editions, and add books you have no file of. Download the whole catalogue in the
   settings, about 8 GB, to search it without internet.
-- **Details**: shelf, rating, notes, dates and lists of each book.
+- **Pages** for authors, series, categories, tags and languages, each with your books or those
+  of the whole catalogue. A series shows its volumes in order and which ones you have.
+- **Filters** by author, series, category, tag, language, year, rating and shelf, in the
+  library and in the catalogue, and more ways to sort.
+- **Search** that suggests authors, series, tags and books while you type.
+- **Table** with the columns you choose, such as series, tags, description, year or pages.
+- **Details**: shelf, rating, notes, dates, lists, series and tags of each book, beside the
+  others or on a page of its own.
 - **Command line**: `shelf-books import`, `export` and `check` add books, also from Calibre,
   Goodreads and StoryGraph, write them to CSV or JSON, and find missing or broken files.
 - **Covers** come from the book, else from [shlf.bid](https://shlf.bid).

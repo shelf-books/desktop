@@ -49,10 +49,14 @@ pub fn bind_keys(cx: &mut App) {
         ("end", "shift-end", To::End),
         ("ctrl-left", "ctrl-shift-left", To::WordLeft),
         ("ctrl-right", "ctrl-shift-right", To::WordRight),
+    ];
+    // Elsewhere, Alt with an arrow goes back to the last page.
+    let on_macos = [
         ("alt-left", "alt-shift-left", To::WordLeft),
         ("alt-right", "alt-shift-right", To::WordRight),
     ];
-    for (go, select, to) in moves {
+    let on_macos = on_macos.into_iter().filter(|_| cfg!(target_os = "macos"));
+    for (go, select, to) in moves.into_iter().chain(on_macos) {
         cx.bind_keys([
             KeyBinding::new(go, Go(to), within),
             KeyBinding::new(select, Select(to), within),

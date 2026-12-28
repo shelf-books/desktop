@@ -34,13 +34,16 @@ mod covers;
 mod details;
 mod devices;
 mod field;
+mod filters;
 mod folders;
 mod library_view;
 mod measure;
 mod pages;
+mod places;
 mod reader;
 mod settings;
 mod sides;
+mod suggestions;
 mod texts;
 mod theme;
 

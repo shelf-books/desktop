@@ -1,6 +1,8 @@
 // Copyright the Shelf contributors
 // SPDX-License-Identifier: MIT
 
+use gpui::SharedString;
+use library::Kind;
 use std::sync::LazyLock;
 
 pub struct Texts {
@@ -15,7 +17,6 @@ pub struct Texts {
     pub series: &'static str,
     pub pages: &'static str,
     pub translators: &'static str,
-    pub subjects: &'static str,
     pub readers_rating: &'static str,
     pub editions: &'static str,
     pub show_all: &'static str,
@@ -150,6 +151,38 @@ pub struct Texts {
     pub source: &'static str,
     pub fonts: &'static str,
     pub icons: &'static str,
+    pub own_books: &'static str,
+    pub whole_catalogue: &'static str,
+    pub volumes: &'static str,
+    pub volume: &'static str,
+    pub type_name: &'static str,
+    pub nothing_known: &'static str,
+    pub browse: &'static str,
+    pub authors: &'static str,
+    pub all_series: &'static str,
+    pub category: &'static str,
+    pub categories: &'static str,
+    pub tag: &'static str,
+    pub tags: &'static str,
+    pub language_heading: &'static str,
+    pub languages: &'static str,
+    pub description: &'static str,
+    pub year: &'static str,
+    pub filter: &'static str,
+    pub remove_filter: &'static str,
+    pub clear_filter: &'static str,
+    pub sort: &'static str,
+    pub columns: &'static str,
+    pub suggestions: &'static str,
+    pub add_tag: &'static str,
+    pub remove_tag: &'static str,
+    pub add_series: &'static str,
+    pub add_volume: &'static str,
+    pub open_page: &'static str,
+    pub close_page: &'static str,
+    pub popular: &'static str,
+    pub newest: &'static str,
+    pub best: &'static str,
 }
 
 const ENGLISH: Texts = Texts {
@@ -163,7 +196,6 @@ const ENGLISH: Texts = Texts {
     series: "Series",
     pages: "Pages",
     translators: "Translation",
-    subjects: "Subjects",
     readers_rating: "Average rating",
     editions: "Editions",
     show_all: "Show all",
@@ -258,8 +290,8 @@ const ENGLISH: Texts = Texts {
     like_system: "Like the system",
     online: "Online",
     look_up: "Look up books and covers",
-    online_note: "Sends the title, author, ISBN or number of a book, and what you search in \
-        the catalogue, to shlf.bid.",
+    online_note: "Sends the title, author, ISBN or number of a book, and what you search \
+        in the catalogue, to shlf.bid.",
     import_export: "Import and export",
     import: "Import",
     export: "Export",
@@ -275,13 +307,13 @@ const ENGLISH: Texts = Texts {
     pair_help: "Scan this code with your phone, or type it in Shelf on the other device:",
     pair_limit: "For one device, valid for five minutes.",
     qr_code: "QR code for pairing",
-    wants_library: "wants to connect. It gets all your books, notes and reading days, and can \
-        change them.",
+    wants_library: "wants to connect. It gets all your books, notes and reading days, \
+        and can change them.",
     allow: "Allow",
     other_code: "Code of the other computer",
     join: "Connect",
-    join_help: "Or type the code that Shelf shows on your other computer. Both then have the \
-        books of both.",
+    join_help: "Or type the code that Shelf shows on your other computer. Both then have \
+        the books of both.",
     join_from_there: "To add a computer that is not paired yet, type the code there.",
     joining: "Connecting. Allow it on the other computer as soon as it asks.",
     wrong_code: "No computer answers to this code. Is it right, and still shown there?",
@@ -293,14 +325,14 @@ const ENGLISH: Texts = Texts {
     connected: "Connected",
     last_connected: "Last connected",
     clock_off: "The clocks of both devices differ too much",
-    devices_note: "Your devices connect directly. To find each other they use iroh, the free \
-        public relays of n0 and our own, shlf.bid. If no direct way exists, a relay passes on \
-        the encrypted data. It sees network addresses, never your books. None of this \
-        happens without a paired device or an open code.",
+    devices_note: "Your devices connect directly. To find each other they use iroh, the \
+        free public relays of n0 and our own, shlf.bid. If no direct way exists, a relay \
+        passes on the encrypted data. It sees network addresses, never your books. None \
+        of this happens without a paired device or an open code.",
     connection: "Connection",
     shared_folder: "Shared folder",
-    shared_note: "Exchanges books and notes with Shelf for Android. The files in it are not \
-        encrypted.",
+    shared_note: "Exchanges books and notes with Shelf for Android. The files in it are \
+        not encrypted.",
     stop: "Stop",
     last_synced: "Last synced",
     shared_missing: "This folder is not there right now",
@@ -308,6 +340,38 @@ const ENGLISH: Texts = Texts {
     source: "Source code",
     fonts: "Fonts",
     icons: "Icons",
+    own_books: "My books",
+    whole_catalogue: "Whole catalogue",
+    volumes: "volumes in your library",
+    volume: "Volume",
+    type_name: "Type a name to search the catalogue",
+    nothing_known: "Nothing here yet",
+    browse: "Browse",
+    authors: "Authors",
+    all_series: "Series",
+    category: "Category",
+    categories: "Categories",
+    tag: "Tag",
+    tags: "Tags",
+    language_heading: "Language",
+    languages: "Languages",
+    description: "Description",
+    year: "Year",
+    filter: "Filter",
+    remove_filter: "Remove filter",
+    clear_filter: "Clear filters",
+    sort: "Sort",
+    columns: "Columns",
+    suggestions: "Suggestions",
+    add_tag: "Add a tag",
+    remove_tag: "Remove tag",
+    add_series: "Another series",
+    add_volume: "Another number",
+    open_page: "Open the whole page",
+    close_page: "Close the whole page",
+    popular: "Most read",
+    newest: "Newest",
+    best: "Best rated",
 };
 
 const GERMAN: Texts = Texts {
@@ -321,7 +385,6 @@ const GERMAN: Texts = Texts {
     series: "Reihe",
     pages: "Seiten",
     translators: "Übersetzung",
-    subjects: "Themen",
     readers_rating: "Durchschnitt",
     editions: "Ausgaben",
     show_all: "Alles zeigen",
@@ -417,8 +480,8 @@ const GERMAN: Texts = Texts {
     like_system: "Wie das System",
     online: "Online",
     look_up: "Bücher und Cover nachschlagen",
-    online_note: "Schickt Titel, Autor, ISBN oder Nummer eines Buchs an shlf.bid, und was du \
-        im Katalog suchst.",
+    online_note: "Schickt Titel, Autor, ISBN oder Nummer eines Buchs an shlf.bid, und \
+        was du im Katalog suchst.",
     import_export: "Import und Export",
     import: "Importieren",
     export: "Exportieren",
@@ -435,18 +498,18 @@ const GERMAN: Texts = Texts {
         Shelf ein:",
     pair_limit: "Für ein Gerät, fünf Minuten gültig.",
     qr_code: "QR-Code zum Koppeln",
-    wants_library: "möchte sich verbinden. Es bekommt alle Bücher, Notizen und Lesetage und \
-        kann sie ändern.",
+    wants_library: "möchte sich verbinden. Es bekommt alle Bücher, Notizen und Lesetage \
+        und kann sie ändern.",
     allow: "Erlauben",
     other_code: "Code des anderen Computers",
     join: "Verbinden",
-    join_help: "Oder tippe den Code ein, den Shelf auf deinem anderen Computer zeigt. Danach \
-        haben beide die Bücher von beiden.",
-    join_from_there: "Um einen noch nicht gekoppelten Computer hinzuzufügen, tippe den Code \
-        dort ein.",
+    join_help: "Oder tippe den Code ein, den Shelf auf deinem anderen Computer zeigt. \
+        Danach haben beide die Bücher von beiden.",
+    join_from_there: "Um einen noch nicht gekoppelten Computer hinzuzufügen, tippe den \
+        Code dort ein.",
     joining: "Wird verbunden. Erlaube es auf dem anderen Computer, sobald er fragt.",
-    wrong_code: "Kein Computer antwortet auf diesen Code. Stimmt er, und wird er dort noch \
-        gezeigt?",
+    wrong_code: "Kein Computer antwortet auf diesen Code. Stimmt er, und wird er dort \
+        noch gezeigt?",
     refused: "Der andere Computer hat abgelehnt.",
     refuse: "Ablehnen",
     cancel: "Abbrechen",
@@ -455,15 +518,15 @@ const GERMAN: Texts = Texts {
     connected: "Verbunden",
     last_connected: "Zuletzt verbunden",
     clock_off: "Die Uhren beider Geräte weichen zu stark ab",
-    devices_note: "Deine Geräte verbinden sich direkt. Um sich zu finden, nutzen sie iroh, die \
-        freien öffentlichen Relays von n0 und unser eigenes, shlf.bid. Gibt es keinen direkten \
-        Weg, leitet ein Relay die verschlüsselten Daten weiter. Es sieht Netzwerkadressen, nie \
-        deine Bücher. Ohne gekoppeltes Gerät und ohne \
+    devices_note: "Deine Geräte verbinden sich direkt. Um sich zu finden, nutzen sie \
+        iroh, die freien öffentlichen Relays von n0 und unser eigenes, shlf.bid. Gibt es \
+        keinen direkten Weg, leitet ein Relay die verschlüsselten Daten weiter. Es sieht \
+        Netzwerkadressen, nie deine Bücher. Ohne gekoppeltes Gerät und ohne \
         offenen Code geschieht nichts davon.",
     connection: "Verbindung",
     shared_folder: "Gemeinsamer Ordner",
-    shared_note: "Tauscht Bücher und Notizen mit Shelf für Android aus. Die Dateien darin sind \
-        nicht verschlüsselt.",
+    shared_note: "Tauscht Bücher und Notizen mit Shelf für Android aus. Die Dateien \
+        darin sind nicht verschlüsselt.",
     stop: "Beenden",
     last_synced: "Zuletzt abgeglichen",
     shared_missing: "Dieser Ordner ist gerade nicht da",
@@ -471,7 +534,93 @@ const GERMAN: Texts = Texts {
     source: "Quellcode",
     fonts: "Schriften",
     icons: "Symbole",
+    own_books: "Meine Bücher",
+    whole_catalogue: "Ganzer Katalog",
+    volumes: "Bände in deiner Bibliothek",
+    volume: "Band",
+    type_name: "Tippe einen Namen, um den Katalog zu durchsuchen",
+    nothing_known: "Hier ist noch nichts",
+    browse: "Stöbern",
+    authors: "Autoren",
+    all_series: "Reihen",
+    category: "Kategorie",
+    categories: "Kategorien",
+    tag: "Schlagwort",
+    tags: "Schlagwörter",
+    language_heading: "Sprache",
+    languages: "Sprachen",
+    description: "Beschreibung",
+    year: "Jahr",
+    filter: "Filter",
+    remove_filter: "Filter entfernen",
+    clear_filter: "Filter löschen",
+    sort: "Sortieren",
+    columns: "Spalten",
+    suggestions: "Vorschläge",
+    add_tag: "Schlagwort hinzufügen",
+    remove_tag: "Schlagwort entfernen",
+    add_series: "Andere Reihe",
+    add_volume: "Andere Nummer",
+    open_page: "Ganze Seite öffnen",
+    close_page: "Ganze Seite schließen",
+    popular: "Meistgelesen",
+    newest: "Neueste",
+    best: "Am besten bewertet",
 };
+
+/// By their codes, in English and German.
+const LANGUAGES: [(&str, [&str; 2]); 50] = [
+    ("en", ["English", "Englisch"]),
+    ("de", ["German", "Deutsch"]),
+    ("fr", ["French", "Französisch"]),
+    ("es", ["Spanish", "Spanisch"]),
+    ("et", ["Estonian", "Estnisch"]),
+    ("sv", ["Swedish", "Schwedisch"]),
+    ("pl", ["Polish", "Polnisch"]),
+    ("cs", ["Czech", "Tschechisch"]),
+    ("ko", ["Korean", "Koreanisch"]),
+    ("ja", ["Japanese", "Japanisch"]),
+    ("zh", ["Chinese", "Chinesisch"]),
+    ("it", ["Italian", "Italienisch"]),
+    ("pt", ["Portuguese", "Portugiesisch"]),
+    ("nl", ["Dutch", "Niederländisch"]),
+    ("ru", ["Russian", "Russisch"]),
+    ("uk", ["Ukrainian", "Ukrainisch"]),
+    ("da", ["Danish", "Dänisch"]),
+    ("no", ["Norwegian", "Norwegisch"]),
+    ("fi", ["Finnish", "Finnisch"]),
+    ("hu", ["Hungarian", "Ungarisch"]),
+    ("ro", ["Romanian", "Rumänisch"]),
+    ("bg", ["Bulgarian", "Bulgarisch"]),
+    ("el", ["Greek", "Griechisch"]),
+    ("tr", ["Turkish", "Türkisch"]),
+    ("ar", ["Arabic", "Arabisch"]),
+    ("he", ["Hebrew", "Hebräisch"]),
+    ("fa", ["Persian", "Persisch"]),
+    ("hi", ["Hindi", "Hindi"]),
+    ("th", ["Thai", "Thailändisch"]),
+    ("vi", ["Vietnamese", "Vietnamesisch"]),
+    ("id", ["Indonesian", "Indonesisch"]),
+    ("ca", ["Catalan", "Katalanisch"]),
+    ("hr", ["Croatian", "Kroatisch"]),
+    ("sr", ["Serbian", "Serbisch"]),
+    ("sk", ["Slovak", "Slowakisch"]),
+    ("sl", ["Slovenian", "Slowenisch"]),
+    ("lt", ["Lithuanian", "Litauisch"]),
+    ("lv", ["Latvian", "Lettisch"]),
+    ("is", ["Icelandic", "Isländisch"]),
+    ("la", ["Latin", "Latein"]),
+    ("eo", ["Esperanto", "Esperanto"]),
+    ("ga", ["Irish", "Irisch"]),
+    ("cy", ["Welsh", "Walisisch"]),
+    ("te", ["Telugu", "Telugu"]),
+    ("ta", ["Tamil", "Tamil"]),
+    ("kn", ["Kannada", "Kannada"]),
+    ("ml", ["Malayalam", "Malayalam"]),
+    ("bn", ["Bengali", "Bengalisch"]),
+    ("eu", ["Basque", "Baskisch"]),
+    ("gl", ["Galician", "Galicisch"]),
+];
 
 /// In the language of the system.
 pub static TEXTS: LazyLock<Texts> = LazyLock::new(|| {
@@ -493,6 +642,50 @@ impl Texts {
         ]
     }
 
+    /// How one of a kind is called.
+    pub fn kind(&self, kind: Kind) -> &'static str {
+        match kind {
+            Kind::Author => self.author,
+            Kind::Series => self.series,
+            Kind::Category => self.category,
+            Kind::Tag => self.tag,
+            Kind::Language => self.language_heading,
+            Kind::Decade => self.year,
+            Kind::Rating => self.rating,
+            Kind::Shelf => self.shelf,
+        }
+    }
+
+    /// How many of a kind with pages are called.
+    pub fn kinds(&self, kind: Kind) -> &'static str {
+        match kind {
+            Kind::Author => self.authors,
+            Kind::Series => self.all_series,
+            Kind::Category => self.categories,
+            Kind::Tag => self.tags,
+            Kind::Language => self.languages,
+            _ => self.kind(kind),
+        }
+    }
+
+    /// See `library::Wanted` for the first ones.
+    pub fn catalogue_orders(&self) -> [(&'static str, &'static str); 4] {
+        [
+            ("", self.popular),
+            ("newest", self.newest),
+            ("rating", self.best),
+            ("title", self.title),
+        ]
+    }
+
+    /// The language with this code, or the code if it is a rare one.
+    pub fn language_name(&self, code: &str) -> SharedString {
+        let is_same = |(known, _): &&(&str, _)| *known == code;
+        let names = LANGUAGES.iter().find(is_same).map(|(_, names)| names);
+        let name = names.map_or(code, |names| names[usize::from(self.language == "de")]);
+        name.to_owned().into()
+    }
+
     /// How the catalogue calls a kind of edition, or the same word if it is a new one.
     pub fn format(&self, format: &str) -> String {
         let names = match format {
@@ -505,6 +698,20 @@ impl Texts {
             _ => [format, format],
         };
         names[usize::from(self.language == "de")].into()
+    }
+
+    /// With the thousands apart.
+    pub fn number(&self, number: usize) -> String {
+        let digits = number.to_string();
+        let mark = if self.language == "de" { '.' } else { ',' };
+        let mut text = String::new();
+        for (place, digit) in digits.chars().enumerate() {
+            if place > 0 && (digits.len() - place) % 3 == 0 {
+                text.push(mark);
+            }
+            text.push(digit);
+        }
+        text
     }
 
     /// The colours of highlights.

@@ -4,6 +4,7 @@
 //! The books of the app. Every function can take long, so call them on another thread
 //! than the one of the window.
 
+mod about;
 mod catalogue;
 mod check;
 mod files;
@@ -12,10 +13,11 @@ mod import;
 mod offline;
 mod shelf;
 
-pub use catalogue::{Catalogue, Found, author_of};
+pub use about::{About, Tag, tag};
+pub use catalogue::{Catalogue, Found, Wanted, author_of};
 pub use check::FileState;
 pub use files::{Cover, Find, find_books};
-pub use shelf::{Book, Order, Shelf};
+pub use shelf::{Book, Kind, Order, Shelf, Value as Entry, matches};
 pub use sync::{Change, Store, device_id};
 
 use anyhow::Result;
@@ -27,6 +29,7 @@ use std::{
     fs,
     iter::Peekable,
     path::{Path, PathBuf},
+    sync::Arc,
     thread,
     vec::IntoIter,
 };
@@ -81,36 +84,91 @@ impl Library {
     pub fn shelf(&self, order: Order) -> Result<Shelf> {
         let removed = self.removed()?;
         let same = self.same()?;
-        let fields = ["title", "author", "shelf", "added"];
+        let fields = [
+            "title", "author", "shelf", "added", "language", "rating", "series",
+            "volume", "file",
+        ];
         let (path, device) = (&self.path, &self.device);
         let read = |field| sorted(&Store::open(path, device)?, field);
-        let [titles, authors, shelves, added] = thread::scope(|scope| {
+        let (found, abouts) = thread::scope(|scope| {
             let threads = fields.map(|field| scope.spawn(move || read(field)));
-            threads.map(|it| it.join().expect("reading does not panic"))
+            let abouts = self.abouts();
+            let found = threads.map(|it| it.join().expect("reading does not panic"));
+            (found, abouts)
         });
-        let (mut authors, mut shelves, mut added) = (authors?, shelves?, added?);
+        let mut values = found.into_iter().collect::<Result<Vec<_>>>()?;
+        let (titles, others) = values.split_first_mut().expect("there are nine");
+        let [
+            authors,
+            shelves,
+            added,
+            languages,
+            ratings,
+            series,
+            volumes,
+            files,
+        ] = others
+        else {
+            unreachable!("there are nine")
+        };
+        let (mut abouts, tags) = (abouts?, self.tags()?);
+        // Many books share few tags.
+        let mut slugs = HashSet::<Arc<str>>::new();
+        let mut shared = |slug: &str| match slugs.get(slug) {
+            Some(known) => known.clone(),
+            None => {
+                slugs.insert(slug.into());
+                slugs.get(slug).expect("just inserted").clone()
+            }
+        };
+        let mut own_tags = HashMap::<_, Vec<_>>::new();
+        for (item, field, label) in self.store.fields("tag:")? {
+            own_tags.entry(item).or_default().push((field, label));
+        }
         let mut lists = HashMap::<_, Vec<_>>::new();
         for (item, field, _) in self.store.fields("list:")? {
             lists.entry(item).or_default().push(field);
         }
 
         let mut books = Vec::new();
-        for (item, title) in titles? {
+        for (item, title) in titles {
             let is_merged = same.contains_key(&item) && follow(&same, &item) != item;
             if !is_book(&item) || is_merged || removed.contains(&item) {
                 continue;
             }
+            let about = abouts.remove(&item).unwrap_or_default();
+            // What the user wrote counts more than the catalogue.
+            let (series, volume) = match take(series, &item) {
+                Value::String(name) => (name, take(volumes, &item).as_i64().unwrap_or(0)),
+                _ => (about.series, about.volume),
+            };
+            let mut tags: Vec<_> = about.tags.iter().map(|it| shared(it)).collect();
+            for (field, label) in own_tags.remove(&item).into_iter().flatten() {
+                let slug = &field["tag:".len()..];
+                tags.retain(|tag| **tag != *slug);
+                if label != "" {
+                    tags.push(shared(slug));
+                }
+            }
             books.push(Book {
                 title: into_text(title),
-                author: into_text(take(&mut authors, &item)),
-                shelf: into_text(take(&mut shelves, &item)),
-                added: take(&mut added, &item).as_i64().unwrap_or(0),
+                author: into_text(take(authors, &item)),
+                shelf: into_text(take(shelves, &item)),
+                added: take(added, &item).as_i64().unwrap_or(0),
                 lists: lists.remove(&item).unwrap_or_default(),
-                language: String::new(),
+                language: into_text(take(languages, &item)),
+                rating: take(ratings, &item).as_i64().unwrap_or(0),
+                has_file: !take(files, &item).is_null(),
+                series,
+                volume,
+                tags,
+                year: about.year,
+                pages: about.pages,
+                description: about.description,
                 item,
             });
         }
-        Ok(Shelf::new(books, order))
+        Ok(Shelf::new(books, order, tags))
     }
 
     /// Records what the user changed, as one step for `undo`.
@@ -161,7 +219,7 @@ impl Library {
             for (time, set) in by_time {
                 changes.push(change(&item, set.into(), Some(time)));
             }
-            // The devices of this library can have removed it, which is not known here yet.
+            // Devices of this library may have removed it, which is not known here yet.
             // Null alone would change nothing, so it would not be recorded.
             if is_book(&item) || item.starts_with("word:") {
                 for removed in [json!(true), Value::Null] {

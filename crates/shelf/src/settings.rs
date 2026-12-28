@@ -4,7 +4,7 @@
 //! What the user can choose for this computer, and the page to do it.
 
 use crate::{
-    books::Picture,
+    books::{Column, Picture},
     catalogue::Download,
     details::{labelled, time_text},
     folders::Folders,
@@ -63,6 +63,8 @@ pub struct Settings {
     pub is_online: bool,
     pub shared_folder: Option<PathBuf>,
     pub sides: Sides,
+    /// Of the table.
+    pub columns: Vec<Column>,
 }
 
 impl Default for Settings {
@@ -73,6 +75,7 @@ impl Default for Settings {
             is_online: true,
             shared_folder: None,
             sides: Sides::default(),
+            columns: vec![Column::Title, Column::Author, Column::Shelf, Column::Added],
         }
     }
 }

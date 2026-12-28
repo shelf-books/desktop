@@ -1,16 +1,16 @@
 // Copyright the Shelf contributors
 // SPDX-License-Identifier: MIT
 
-use crate::{files, folder::MAX_COVER, offline, shelf::plain};
+use crate::{Kind, Tag, files, folder::MAX_COVER, offline, shelf, shelf::plain};
 use anyhow::{Context, Result, anyhow, ensure};
 use reader::{
     Snapshot,
-    views::{Error, Options},
+    views::{Error, Options, Sort},
 };
-use serde::{Deserialize, de::DeserializeOwned};
-use serde_json::Value;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     fs,
     ops::Range,
     path::{Path, PathBuf},
@@ -50,6 +50,36 @@ pub struct Catalogue {
 }
 
 pub type Found = reader::views::Book;
+
+/// Which books of the catalogue are looked for.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Wanted {
+    pub query: String,
+    /// Places as in `Kind`. One language and decade count, and all tags.
+    pub places: BTreeSet<String>,
+    /// The number of the author or series among the places, if it is known.
+    pub id: Option<u32>,
+    /// `popular`, `newest`, `rating` or `title`.
+    pub sort: &'static str,
+}
+
+impl Wanted {
+    fn values(&self, kind: Kind) -> Vec<&str> {
+        let places = self.places.iter().filter_map(|place| Kind::of(place));
+        places.filter(|it| it.0 == kind).map(|it| it.1).collect()
+    }
+
+    fn tags(&self) -> String {
+        [self.values(Kind::Category), self.values(Kind::Tag)]
+            .concat()
+            .join(",")
+    }
+
+    fn years(&self) -> Option<(u32, u32)> {
+        let first: u32 = self.values(Kind::Decade).first()?.parse().ok()?;
+        Some((first, first + 9))
+    }
+}
 
 #[derive(Deserialize)]
 struct Page {
@@ -142,11 +172,26 @@ impl Catalogue {
         Ok(self.get::<Page>("search", Some(query))?.results)
     }
 
-    /// For the catalogue in the window: each book in `language` if there is one.
-    pub fn browse(&self, query: &str, language: &str) -> Result<Vec<Found>> {
+    /// For the catalogue in the window: each book in `language` if there is one, unless
+    /// another language is wanted.
+    pub fn browse(&self, wanted: &Wanted, language: &str) -> Result<Vec<Found>> {
+        let number = |kind| match wanted.values(kind).first() {
+            Some(name) => self.number(kind, name, wanted.id).map(Some),
+            None => Ok(None),
+        };
+        if let Some(id) = number(Kind::Series)? {
+            return self.volumes(id, language);
+        }
+        let wanted = &Wanted {
+            id: number(Kind::Author)?,
+            ..wanted.clone()
+        };
+        if let Some(chosen) = wanted.values(Kind::Language).first() {
+            return self.many(wanted, Some(chosen));
+        }
         let (all, translated) = thread::scope(|scope| {
-            let translated = scope.spawn(|| self.many(query, Some(language)));
-            (self.many(query, None), translated.join())
+            let translated = scope.spawn(|| self.many(wanted, Some(language)));
+            (self.many(wanted, None), translated.join())
         });
         let translated = translated.map_err(|_| anyhow!("the search panicked"))??;
         // The catalogue knows best which book is meant, so its order stays.
@@ -163,19 +208,188 @@ impl Catalogue {
         Ok(found)
     }
 
-    fn many(&self, query: &str, language: Option<&str>) -> Result<Vec<Found>> {
+    fn many(&self, wanted: &Wanted, language: Option<&str>) -> Result<Vec<Found>> {
+        let (tags, years) = (wanted.tags(), wanted.years());
         if let Some(offline) = self.offline() {
             let options = Options {
                 language,
+                tag: Some(&tags).filter(|it| !it.is_empty()).map(String::as_str),
+                year_from: years.map(|it| it.0),
+                year_to: years.map(|it| it.1),
+                sort: match wanted.sort {
+                    "newest" => Some(Sort::Newest),
+                    "rating" => Some(Sort::Rating),
+                    "title" => Some(Sort::Title),
+                    _ => None,
+                },
                 limit: Some(BROWSED),
                 ..Options::default()
             };
-            return Ok(offline.search(query, options).map_err(failure)?.results);
+            let found = match wanted.id {
+                Some(author) => offline.author_works(author, options),
+                None => offline.search(&wanted.query, options),
+            };
+            return Ok(found.map_err(failure)?.results);
         }
-        let language = language.map(|it| format!("&language={it}"));
-        let language = language.unwrap_or_default();
-        let path = format!("search?limit={BROWSED}{language}");
-        Ok(self.get::<Page>(&path, Some(query))?.results)
+        let mut path = match wanted.id {
+            Some(author) => format!("authors/{author}/works?limit={BROWSED}"),
+            None => format!("search?limit={BROWSED}"),
+        };
+        if let Some(language) = language {
+            path += &format!("&language={language}");
+        }
+        if !tags.is_empty() {
+            path += &format!("&tag={tags}");
+        }
+        if let Some((from, to)) = years {
+            path += &format!("&year_from={from}&year_to={to}");
+        }
+        if !["", "popular"].contains(&wanted.sort) {
+            path += &format!("&sort={}", wanted.sort);
+        }
+        let query = wanted.id.is_none().then_some(wanted.query.as_str());
+        Ok(self.get::<Page>(&path, query)?.results)
+    }
+
+    /// The books of a series in their order.
+    fn volumes(&self, id: u32, language: &str) -> Result<Vec<Found>> {
+        let mut series = self.series(id, language)?;
+        Ok(serde_json::from_value(series["works"].take())?)
+    }
+
+    /// A series with all its books, as the API describes it.
+    pub fn series(&self, id: u32, language: &str) -> Result<Value> {
+        self.view(
+            |offline, options| offline.series(id, options),
+            &format!("series/{id}"),
+            language,
+        )
+    }
+
+    /// All that is known about an author, as the API describes it.
+    pub fn author(&self, id: u32, language: &str) -> Result<Value> {
+        self.view(
+            |offline, options| offline.author(id, options),
+            &format!("authors/{id}"),
+            language,
+        )
+    }
+
+    /// The number of an author or a series, which is looked up if it is not `known`.
+    pub fn number(&self, kind: Kind, name: &str, known: Option<u32>) -> Result<u32> {
+        if let Some(id) = known {
+            return Ok(id);
+        }
+        let found = self.named(kind, name)?;
+        let same = |it: &&Value| plain(it["name"].as_str().unwrap_or("")) == plain(name);
+        let id = found.iter().find(same).and_then(|it| it["id"].as_u64());
+        let id = id.with_context(|| format!("The catalogue does not know {name}"))?;
+        Ok(id.try_into()?)
+    }
+
+    /// The authors, series, tags and so on of the catalogue that fit `query`.
+    pub fn values(
+        &self,
+        kind: Kind,
+        query: &str,
+        language: &str,
+    ) -> Result<Vec<shelf::Value>> {
+        let all = match kind {
+            Kind::Author | Kind::Series if query.trim().is_empty() => Vec::new(),
+            Kind::Author | Kind::Series => self.named(kind, query)?,
+            Kind::Category | Kind::Tag => self.all_tags(language)?,
+            Kind::Language => self.languages()?,
+            Kind::Decade => {
+                let decades = (190..=202).rev().map(|it| (it * 10).to_string());
+                decades.map(|it| json!({ "name": it })).collect()
+            }
+            Kind::Rating | Kind::Shelf => Vec::new(),
+        };
+        let is_named = matches!(kind, Kind::Author | Kind::Series);
+        let query = plain(query.trim());
+        let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+        let values = all.into_iter().filter_map(|it| {
+            let category = it["category"].as_str();
+            let is_category = category.is_some_and(|it| it != "theme");
+            if category.is_some() && is_category != (kind == Kind::Category) {
+                return None;
+            }
+            let label = text(it.get("label").unwrap_or(&it["name"]));
+            let value = it.get("slug").or(it.get("language").filter(|_| !is_named));
+            let count = it.get("work_count").or(it.get("volumes"));
+            let is_wanted = is_named || plain(&label).contains(&query);
+            is_wanted.then(|| shelf::Value {
+                kind,
+                value: value.map_or(label.clone(), text),
+                label,
+                count: count.and_then(Value::as_u64).unwrap_or(0) as usize,
+                id: it["id"].as_u64().and_then(|id| id.try_into().ok()),
+            })
+        });
+        Ok(values.collect())
+    }
+
+    fn languages(&self) -> Result<Vec<Value>> {
+        if let Some(offline) = self.offline() {
+            return Ok(serde_json::from_value(json!(offline.languages()))?);
+        }
+        let mut found: Value = self.get("languages", None)?;
+        Ok(serde_json::from_value(found["results"].take())?)
+    }
+
+    /// Authors or series by their name, as the API describes them.
+    fn named(&self, kind: Kind, name: &str) -> Result<Vec<Value>> {
+        let path = match kind {
+            Kind::Author => "authors",
+            _ => "series",
+        };
+        if let Some(offline) = self.offline() {
+            let options = Options::default();
+            let found = match kind {
+                Kind::Author => serde_json::to_value(
+                    offline.search_authors(name, options).map_err(failure)?,
+                ),
+                _ => serde_json::to_value(
+                    offline.search_series(name, options).map_err(failure)?,
+                ),
+            };
+            return Ok(serde_json::from_value(found?["results"].take())?);
+        }
+        let mut found: Value = self.get(path, Some(name))?;
+        Ok(serde_json::from_value(found["results"].take())?)
+    }
+
+    /// All tags with their category, by their slug.
+    pub fn tags(&self, language: &str) -> Result<HashMap<String, Tag>> {
+        let tags = self.all_tags(language)?;
+        let tags = serde_json::from_value::<Vec<Tag>>(tags.into())?.into_iter();
+        Ok(tags.map(|tag| (tag.slug.clone(), tag)).collect())
+    }
+
+    fn all_tags(&self, language: &str) -> Result<Vec<Value>> {
+        let mut tags = match self.offline() {
+            Some(offline) => {
+                let options = Options {
+                    language: Some(language),
+                    ..Options::default()
+                };
+                json!({ "results": offline.tags(options).map_err(failure)? })
+            }
+            None => self.get(&format!("tags?language={language}"), None)?,
+        };
+        Ok(serde_json::from_value(tags["results"].take())?)
+    }
+
+    /// Books and authors for the letters typed so far, as the API describes them.
+    pub fn suggest(&self, query: &str) -> Result<Vec<Value>> {
+        if let Some(offline) = self.offline() {
+            let found = offline
+                .suggest(query, Options::default())
+                .map_err(failure)?;
+            return Ok(serde_json::from_value(serde_json::to_value(found)?)?);
+        }
+        let mut found: Value = self.get("suggest", Some(query))?;
+        Ok(serde_json::from_value(found["results"].take())?)
     }
 
     pub fn isbn(&self, isbn: &str) -> Result<Found> {
@@ -188,16 +402,29 @@ impl Catalogue {
 
     /// All that is known about a book in a language, as the API describes it.
     pub fn work(&self, id: u32, language: &str) -> Result<Value> {
+        self.view(
+            |offline, options| offline.work(id, options),
+            &format!("works/{id}"),
+            language,
+        )
+    }
+
+    fn view<T: Serialize>(
+        &self,
+        read: impl FnOnce(&Snapshot, Options) -> Result<T, Error>,
+        path: &str,
+        language: &str,
+    ) -> Result<Value> {
         if let Some(offline) = self.offline() {
-            let language = Some(language);
             let options = Options {
-                language,
+                language: Some(language),
                 ..Options::default()
             };
-            let work = offline.work(id, options).map_err(failure)?;
-            return Ok(serde_json::to_value(work)?);
+            return Ok(serde_json::to_value(
+                read(&offline, options).map_err(failure)?,
+            )?);
         }
-        self.get(&format!("works/{id}?language={language}"), None)
+        self.get(&format!("{path}?language={language}"), None)
     }
 
     /// The book with this ISBN, else with this title and author. None without internet.

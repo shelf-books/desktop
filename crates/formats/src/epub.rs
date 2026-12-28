@@ -4,7 +4,7 @@
 use crate::archive::Archive;
 use crate::markup::{Document, Element, resolve, target};
 use crate::section::{self, Builder, Kind, Section};
-use crate::{Book, Chapter, Content, Protected, Source, Text, with_parts};
+use crate::{Book, Chapter, Content, Protected, Source, Text, volume, with_parts};
 use anyhow::{Context, Result, ensure};
 use std::collections::{HashMap, HashSet};
 
@@ -115,6 +115,9 @@ pub fn open(archive: Archive) -> Result<Book> {
         author: package.text_of("creator"),
         language: package.text_of("language"),
         isbn: package.isbn().unwrap_or_default(),
+        series: package.meta("calibre:series", "belongs-to-collection"),
+        volume: volume(&package.meta("calibre:series_index", "group-position")),
+        subjects: package.texts_of("subject"),
         cover: archive.cover(&package, &path),
         right_to_left: spine.any(|it| it.has("page-progression-direction", "rtl")),
         content: Content::Text(Text {
@@ -131,6 +134,22 @@ fn is_picture(path: &str) -> bool {
 }
 
 impl Document {
+    /// Calibre and EPUB 3 have different names for the same.
+    fn meta(&self, calibre: &str, property: &str) -> String {
+        let of_calibre = self.all("meta").find(|meta| meta.has("name", calibre));
+        if let Some(content) = of_calibre.and_then(|meta| meta.get("content")) {
+            return content.into();
+        }
+        let mut items = self.items.iter();
+        let item = items.find(|item| item.element.has("property", property));
+        item.map(|item| self.text(item)).unwrap_or_default()
+    }
+
+    fn texts_of(&self, name: &str) -> Vec<String> {
+        let items = self.items.iter().filter(|item| item.element.name == name);
+        items.map(|item| self.text(item)).collect()
+    }
+
     fn isbn(&self) -> Option<String> {
         let mut items = self
             .items

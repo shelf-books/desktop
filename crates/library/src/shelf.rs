@@ -1,11 +1,20 @@
 // Copyright the Shelf contributors
 // SPDX-License-Identifier: MIT
 
-use crate::catalogue::{Found, author_of};
+use crate::{
+    Tag,
+    catalogue::{Found, author_of},
+};
 use memchr::memmem::Finder;
-use std::{cmp::Reverse, collections::HashMap, ops::Range};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeSet, HashMap},
+    ops::Range,
+    sync::{Arc, OnceLock},
+};
 use unicode_normalization::UnicodeNormalization;
 
+#[derive(Default)]
 pub struct Book {
     pub item: String,
     pub title: String,
@@ -15,15 +24,139 @@ pub struct Book {
     pub added: i64,
     /// The fields of the lists it is on, such as `list:favourites`.
     pub lists: Vec<String>,
-    /// Only of books in the catalogue.
     pub language: String,
+    pub series: String,
+    pub volume: i64,
+    /// The slugs of its tags.
+    pub tags: Vec<Arc<str>>,
+    /// When it was first published.
+    pub year: i64,
+    pub pages: i64,
+    pub rating: i64,
+    /// Only its beginning.
+    pub description: String,
+    pub has_file: bool,
+}
+
+/// What books have in common. With a value it is a place, such as `author:Jane Austen`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Kind {
+    Author,
+    Series,
+    /// Genres, topics and what else says what kind of book it is.
+    Category,
+    Tag,
+    Language,
+    /// The first year of ten.
+    Decade,
+    Rating,
+    Shelf,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 8] = [
+        Kind::Author,
+        Kind::Series,
+        Kind::Category,
+        Kind::Tag,
+        Kind::Language,
+        Kind::Decade,
+        Kind::Rating,
+        Kind::Shelf,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Author => "author",
+            Kind::Series => "series",
+            Kind::Category => "category",
+            Kind::Tag => "tag",
+            Kind::Language => "language",
+            Kind::Decade => "decade",
+            Kind::Rating => "rating",
+            Kind::Shelf => "shelf",
+        }
+    }
+
+    pub fn place(self, value: &str) -> String {
+        format!("{}:{value}", self.name())
+    }
+
+    /// The kind and value of a place.
+    pub fn of(place: &str) -> Option<(Kind, &str)> {
+        let (name, value) = place.split_once(':')?;
+        let kind = Kind::ALL.into_iter().find(|it| it.name() == name)?;
+        Some((kind, value))
+    }
+}
+
+/// One author, series and so on with the number of its books.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Value {
+    pub kind: Kind,
+    pub value: String,
+    pub label: String,
+    pub count: usize,
+    /// Its number in the catalogue, if that is known.
+    pub id: Option<u32>,
+}
+
+impl Value {
+    pub fn place(&self) -> String {
+        self.kind.place(&self.value)
+    }
 }
 
 impl Book {
     /// Whether it is on a shelf or list. All books are on the one without a name.
     pub fn is_on(&self, place: &str) -> bool {
+        if let Some((kind, value)) = Kind::of(place) {
+            return match kind {
+                Kind::Category | Kind::Tag => self.tags.iter().any(|it| **it == *value),
+                _ => self.values(kind).any(|it| it == value),
+            };
+        }
         place.is_empty() || self.shelf == place || self.lists.iter().any(|it| it == place)
     }
+
+    pub fn authors(&self) -> impl Iterator<Item = &str> {
+        self.author.split(", ").filter(|it| !it.is_empty())
+    }
+
+    /// Like `de` for `de-AT`.
+    pub fn spoken(&self) -> &str {
+        self.language.split(['-', '_']).next().unwrap_or_default()
+    }
+
+    /// Tags and categories are both all tags.
+    fn values(&self, kind: Kind) -> Box<dyn Iterator<Item = String> + '_> {
+        let one =
+            |text: &str| Box::new((!text.is_empty()).then(|| text.into()).into_iter());
+        let number =
+            |number: i64| Box::new((number > 0).then(|| number.to_string()).into_iter());
+        match kind {
+            Kind::Author => Box::new(self.authors().map(str::to_owned)),
+            Kind::Category | Kind::Tag => {
+                Box::new(self.tags.iter().map(|it| it.to_string()))
+            }
+            Kind::Series => one(&self.series),
+            Kind::Language => one(self.spoken()),
+            Kind::Shelf => one(&self.shelf),
+            Kind::Decade => number(self.year / 10 * 10),
+            Kind::Rating => number(self.rating),
+        }
+    }
+}
+
+/// Whether a book has one of the places of every kind there is in `filter`.
+pub fn matches(book: &Book, filter: &BTreeSet<String>) -> bool {
+    let kind = |place: &String| Kind::of(place).map(|(kind, _)| kind);
+    filter.iter().all(|place| {
+        book.is_on(place)
+            || filter
+                .iter()
+                .any(|other| kind(other) == kind(place) && book.is_on(other))
+    })
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -35,6 +168,12 @@ pub enum Order {
     /// By the last name of the first author.
     Author,
     Shelf,
+    Series,
+    /// Those below the newest, best or longest first.
+    Year,
+    Rating,
+    Pages,
+    Language,
 }
 
 /// What lists and the search need of all books.
@@ -44,10 +183,18 @@ pub struct Shelf {
     /// Title and author of all books without case and accents, a line each.
     text: String,
     line_ends: Vec<usize>,
+    /// By their slugs.
+    pub tags: HashMap<String, Tag>,
+    /// All authors, series, categories and tags without case and accents.
+    names: OnceLock<Vec<(String, Value)>>,
 }
 
 impl Shelf {
-    pub(crate) fn new(mut books: Vec<Book>, order: Order) -> Shelf {
+    pub(crate) fn new(
+        mut books: Vec<Book>,
+        order: Order,
+        tags: HashMap<String, Tag>,
+    ) -> Shelf {
         books.sort_by_key(|book| Reverse(book.added));
         match order {
             Order::Added => {}
@@ -61,36 +208,121 @@ impl Shelf {
                 let shelves = ["Reading", "Want", "Read", "Abandoned"];
                 shelves.iter().position(|it| *it == book.shelf).unwrap_or(4)
             }),
+            // Books without a series come last.
+            Order::Series => books.sort_by_cached_key(|book| {
+                (book.series.is_empty(), plain(&book.series), book.volume)
+            }),
+            Order::Year => books.sort_by_key(|book| Reverse(book.year)),
+            Order::Rating => books.sort_by_key(|book| Reverse(book.rating)),
+            Order::Pages => books.sort_by_key(|book| Reverse(book.pages)),
+            Order::Language => books.sort_by(|one, other| {
+                let key = |book: &Book| (book.language.is_empty(), book.language.clone());
+                key(one).cmp(&key(other))
+            }),
         }
 
-        let mut shelf = Shelf::default();
-        for book in &books {
-            shelf.text += &plain(&format!("{} {}\n", book.title, book.author));
-            shelf.line_ends.push(shelf.text.len());
-        }
-        Shelf { books, ..shelf }
+        Shelf::with(books, tags)
     }
 
-    /// Books of the catalogue, in their order. Those that are in `own` are on its shelves.
+    fn with(books: Vec<Book>, tags: HashMap<String, Tag>) -> Shelf {
+        let mut text = String::new();
+        let mut line_ends = Vec::with_capacity(books.len());
+        for book in &books {
+            let line = format!("{} {} {}\n", book.title, book.author, book.series);
+            text += &plain(&line);
+            line_ends.push(text.len());
+        }
+        Shelf {
+            books,
+            text,
+            line_ends,
+            tags,
+            names: OnceLock::new(),
+        }
+    }
+
+    /// Books of the catalogue, in their order. Those in `own` are on its shelves.
     pub fn of_catalogue(found: Vec<Found>, own: &Shelf) -> Shelf {
-        let own = own.books.iter().map(|book| (book.item.as_str(), book));
-        let own: HashMap<_, _> = own.collect();
+        let known = own.books.iter().map(|book| (book.item.as_str(), book));
+        let known: HashMap<_, _> = known.collect();
         let books = found.into_iter().map(|found| {
             let item = format!("work:{}", found.id);
-            let known = own.get(item.as_str());
+            let known = known.get(item.as_str());
             Book {
                 author: author_of(&found),
                 shelf: known.map(|it| it.shelf.clone()).unwrap_or_default(),
                 added: known.map_or(0, |it| it.added),
-                lists: Vec::new(),
+                rating: known.map_or(0, |it| it.rating),
+                has_file: known.is_some_and(|it| it.has_file),
                 title: found.title,
                 language: found.language,
+                year: found.year.unwrap_or(0).into(),
                 item,
+                ..Book::default()
             }
         });
-        Shelf {
-            books: books.collect(),
-            ..Shelf::default()
+        Shelf::with(books.collect(), own.tags.clone())
+    }
+
+    /// All authors, series and so on of these books, those with the most books first.
+    pub fn values(&self, kind: Kind, among: &[usize]) -> Vec<Value> {
+        let mut counts = HashMap::<String, usize>::new();
+        for book in among.iter().filter_map(|&index| self.books.get(index)) {
+            for value in book.values(kind) {
+                *counts.entry(value).or_default() += 1;
+            }
+        }
+        if matches!(kind, Kind::Category | Kind::Tag) {
+            let is_category =
+                |slug: &String| self.tags.get(slug).is_some_and(Tag::is_category);
+            counts.retain(|slug, _| is_category(slug) == (kind == Kind::Category));
+        }
+        let mut values: Vec<_> = counts
+            .into_iter()
+            .map(|(value, count)| Value {
+                kind,
+                label: self.label(kind, &value),
+                value,
+                count,
+                id: None,
+            })
+            .collect();
+        values.sort_by_cached_key(|it| (Reverse(it.count), plain(&it.label)));
+        values
+    }
+
+    /// The authors, series, categories and tags of all books whose name has a word that
+    /// starts with `query`, those that start with it themselves first.
+    pub fn named(&self, query: &str, limit: usize) -> Vec<Value> {
+        let kinds = [Kind::Author, Kind::Series, Kind::Category, Kind::Tag];
+        let names = self.names.get_or_init(|| {
+            let all: Vec<_> = (0..self.books.len()).collect();
+            let values = kinds.into_iter().flat_map(|kind| self.values(kind, &all));
+            values.map(|value| (plain(&value.label), value)).collect()
+        });
+        let query = plain(query.trim());
+        let later = format!(" {query}");
+        let found = names.iter().filter(|(name, _)| {
+            !query.is_empty() && (name.starts_with(&query) || name.contains(&later))
+        });
+        let mut found: Vec<_> = found.collect();
+        let rank = |(name, value): &&(String, Value)| {
+            (!name.starts_with(&query), Reverse(value.count))
+        };
+        found.sort_by_key(rank);
+        found
+            .into_iter()
+            .take(limit)
+            .map(|it| it.1.clone())
+            .collect()
+    }
+
+    /// How a value is shown. Languages, shelves and ratings are named by the window.
+    pub fn label(&self, kind: Kind, value: &str) -> String {
+        let tag = self.tags.get(value);
+        match (kind, tag) {
+            (Kind::Category | Kind::Tag, Some(tag)) => tag.label.clone(),
+            _ => value.into(),
         }
     }
 

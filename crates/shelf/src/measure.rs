@@ -80,6 +80,10 @@ fn invented_book(number: usize) -> Change {
         "author": NAMES[number / 3 % NAMES.len()],
         "added": 1_700_000_000_000_u64 + number as u64 * 60_000,
         "cover": format!("{:02}", number % PICTURES),
+        "series": format!("{first} Tales {}", number % 5_000),
+        "volume": number % 9 + 1,
+        "language": (["en", "de", "fr"][number % 3]),
+        "rating": number % 6,
     });
     Change {
         // Not `work`, which would ask shlf.bid for covers.

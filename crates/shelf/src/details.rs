@@ -13,10 +13,29 @@ use gpui::{
     div, prelude::*, px,
 };
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
-use library::put_on;
+use library::{Kind, Tag, put_on};
 use serde_json::{Map, Value, json};
 
-pub const LARGE_COVER_WIDTH: f32 = 160.0;
+/// On the page of the book.
+pub const LARGE_COVER_WIDTH: f32 = 220.0;
+const COVER_WIDTH: f32 = 160.0;
+const LEFT_COLUMN: f32 = 260.0;
+const TEXT_WIDTH: f32 = 720.0;
+/// Below this the page of a book has one column.
+const TWO_COLUMNS: f32 = 640.0;
+/// So many are shown at the side.
+const FEW_TAGS: usize = 10;
+
+/// What links to pages, see `LibraryView::facts`.
+#[derive(Default)]
+pub struct Facts {
+    pub series: String,
+    pub volume: i64,
+    pub series_id: Option<u32>,
+    pub tags: Vec<Tag>,
+    pub author_ids: Vec<(String, Option<u32>)>,
+    pub language: String,
+}
 
 /// What is known about the chosen book.
 pub struct Details {
@@ -31,8 +50,9 @@ pub struct Details {
     pub is_work_open: bool,
     fields: Map<String, Value>,
     /// The text fields by the name of what they change.
-    inputs: [(&'static str, Entity<Field>); 4],
+    inputs: [(&'static str, Entity<Field>); 6],
     list: Entity<Field>,
+    tag: Entity<Field>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -69,10 +89,13 @@ impl Details {
             inputs: [
                 ("started", field(TEXTS.started, TEXTS.add_date, line, cx)),
                 ("finished", field(TEXTS.finished, TEXTS.add_date, line, cx)),
+                ("series", field(TEXTS.series, TEXTS.add_series, line, cx)),
+                ("volume", field(TEXTS.volume, TEXTS.add_volume, line, cx)),
                 ("notes", field(TEXTS.notes, TEXTS.add_notes, lines, cx)),
                 ("review", field(TEXTS.review, TEXTS.review, lines, cx)),
             ],
             list: field(TEXTS.add_list, TEXTS.add_list, line, cx),
+            tag: field(TEXTS.add_tag, TEXTS.add_tag, line, cx),
             _subscriptions: subscriptions,
         }
     }
@@ -82,6 +105,7 @@ impl Details {
         for (name, input) in &self.inputs {
             let value = self.fields.get(*name).unwrap_or(&Value::Null);
             let text = match value.as_i64() {
+                Some(volume) if *name == "volume" => volume.to_string(),
                 Some(time) => date_text(time),
                 None => value.as_str().unwrap_or_default().into(),
             };
@@ -103,6 +127,9 @@ impl Details {
             let is_date = ["started", "finished"].contains(name);
             let value = match text.trim() {
                 "" => Some(Value::Null),
+                text if *name == "volume" => {
+                    Some(text.parse::<i64>().map_or(Value::Null, Value::from))
+                }
                 text if is_date => parse_date(text).map(Value::from),
                 _ => Some(text.into()),
             };
@@ -119,18 +146,28 @@ impl Details {
             typed.extend([library::list(&list)]);
             self.list.update(cx, |list, cx| list.clear(cx));
         }
+        let tag = self.tag.read(cx).text().trim().to_owned();
+        if !tag.is_empty() {
+            typed.extend([library::tag(&tag)]);
+            self.tag.update(cx, |tag, cx| tag.clear(cx));
+        }
         (typed, is_understood)
     }
 
     #[cfg(test)]
     pub fn focus_notes(&self, window: &mut Window, cx: &mut Context<LibraryView>) {
-        let notes = &self.inputs[2].1;
+        let notes = &self.inputs[4].1;
         window.focus(&notes.read(cx).focus.clone(), cx);
     }
 
     pub fn text(&self, name: &str) -> &str {
         let value = self.fields.get(name).and_then(Value::as_str);
         value.unwrap_or_default()
+    }
+
+    /// Whether the user took this tag away.
+    pub fn has_hidden(&self, tag: &str) -> bool {
+        self.fields.get(tag).is_some_and(|label| label == "")
     }
 
     /// For the first change of a new book.
@@ -151,19 +188,14 @@ impl Details {
 
     pub fn render(
         &self,
+        facts: &Facts,
         width: f32,
         window: &mut Window,
         cx: &mut Context<LibraryView>,
     ) -> Stateful<Div> {
         let theme = Theme::of(window, cx);
         let (title, author) = (self.text("title"), self.text("author"));
-        let added = self.fields.get("added").and_then(Value::as_i64);
-        let added = added.map(|time| {
-            let date = div().px(px(10.0)).child(date_text(time));
-            labelled(theme, TEXTS.added, date)
-        });
         let title_line = div().pt_5().font_family(SERIF).text_xl();
-
         div()
             .id("details")
             .role(Role::Complementary)
@@ -177,7 +209,7 @@ impl Details {
             .py_5()
             .flex()
             .flex_col()
-            .child(self.menu(theme, cx))
+            .child(self.menu(theme, false, cx))
             .child(
                 div()
                     .flex()
@@ -185,17 +217,180 @@ impl Details {
                     .items_center()
                     .text_center()
                     .pt_7()
-                    .child(cover(theme, &self.cover, title, author, LARGE_COVER_WIDTH))
+                    .child(cover(theme, &self.cover, title, author, COVER_WIDTH))
                     .child(title_line.line_height(px(26.0)).child(title.to_owned()))
-                    .child(div().text_color(theme.muted).child(author.to_owned())),
+                    .child(self.authors(facts, theme, cx).justify_center()),
             )
             .children(self.read_button(theme, cx))
             .child(self.shelves(theme, cx))
             .child(self.stars(theme, cx))
-            .child(div().children(self.dates(theme)).children(added))
+            .children(self.links(facts, theme, cx))
+            .children(self.dates(theme))
+            .children(self.added(theme))
+            .children(self.tags(facts, FEW_TAGS, theme, cx))
             .children(self.texts(theme, cx))
             .child(self.lists(theme, cx))
             .children(self.about(theme, cx))
+    }
+
+    /// All of it with more room, instead of the books.
+    pub fn page(
+        &self,
+        facts: &Facts,
+        window: &mut Window,
+        cx: &mut Context<LibraryView>,
+    ) -> Stateful<Div> {
+        let theme = Theme::of(window, cx);
+        let (title, author) = (self.text("title"), self.text("author"));
+        let left = div()
+            .w(px(LEFT_COLUMN))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .items_center()
+            .child(cover(theme, &self.cover, title, author, LARGE_COVER_WIDTH))
+            .children(self.read_button(theme, cx))
+            .child(self.shelves(theme, cx))
+            .child(self.stars(theme, cx))
+            .child(
+                div()
+                    .w_full()
+                    .children(self.dates(theme))
+                    .children(self.added(theme))
+                    .child(self.lists(theme, cx)),
+            );
+        let title_line = div().font_family(SERIF).text_size(px(32.0));
+        let [_, _, series, volume, ..] = &self.inputs;
+        let own = [
+            labelled(theme, TEXTS.series, series.1.clone()),
+            labelled(theme, TEXTS.volume, volume.1.clone()),
+        ];
+        let own = (!self.is_new).then(|| div().pt_5().children(own));
+        let right = div()
+            .flex_1()
+            .min_w_0()
+            .max_w(px(TEXT_WIDTH))
+            .flex()
+            .flex_col()
+            .child(title_line.line_height(px(40.0)).child(title.to_owned()))
+            .child(self.authors(facts, theme, cx).ml(px(-10.0)))
+            .child(div().pt_3().children(self.links(facts, theme, cx)))
+            .children(self.tags(facts, usize::MAX, theme, cx))
+            .children(self.texts(theme, cx))
+            .children(self.about(theme, cx))
+            .children(own);
+        let is_narrow = f32::from(window.viewport_size().width) < TWO_COLUMNS + 320.0;
+        let columns = div()
+            .flex()
+            .gap(px(2.0 * GAP))
+            .when(is_narrow, |it| it.flex_col())
+            .child(left)
+            .child(right);
+        div()
+            .id("page of the book")
+            .role(Role::Main)
+            .aria_label(title.to_owned())
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px(px(2.0 * GAP))
+            .pt_4()
+            .pb(px(2.0 * GAP))
+            .child(columns)
+    }
+
+    fn added(&self, theme: Theme) -> Option<Div> {
+        let time = self.fields.get("added").and_then(Value::as_i64)?;
+        let date = div().px(px(10.0)).child(date_text(time));
+        Some(labelled(theme, TEXTS.added, date))
+    }
+
+    fn authors(&self, facts: &Facts, theme: Theme, cx: &Context<LibraryView>) -> Div {
+        let names = self.text("author").split(", ").filter(|it| !it.is_empty());
+        let links = names.map(|name| {
+            let known = facts.author_ids.iter().find(|(known, _)| known == name);
+            let id = known.and_then(|(_, id)| *id);
+            LibraryView::page_link(theme, Kind::Author, name, name, id, cx)
+                .text_color(theme.muted)
+        });
+        div().flex().flex_wrap().max_w_full().children(links)
+    }
+
+    /// The series and the language.
+    fn links(
+        &self,
+        facts: &Facts,
+        theme: Theme,
+        cx: &Context<LibraryView>,
+    ) -> impl Iterator<Item = Div> {
+        let Facts { series, volume, .. } = facts;
+        let has_series = !series.is_empty();
+        let series = has_series.then(|| {
+            let name = match *volume > 0 {
+                true => format!("{series} · {} {volume}", TEXTS.volume),
+                false => series.clone(),
+            };
+            let id = facts.series_id;
+            let link = LibraryView::page_link(theme, Kind::Series, series, &name, id, cx);
+            labelled(theme, TEXTS.series, div().flex().child(link))
+        });
+        let language = facts.language.split(['-', '_']).next().unwrap_or_default();
+        let has_language = !language.is_empty();
+        let language = has_language.then(|| {
+            let link = LibraryView::page_link(
+                theme,
+                Kind::Language,
+                language,
+                language,
+                None,
+                cx,
+            );
+            labelled(theme, TEXTS.language_heading, div().flex().child(link))
+        });
+        series.into_iter().chain(language)
+    }
+
+    /// Categories and tags. Those of a book in the library can be changed.
+    fn tags(
+        &self,
+        facts: &Facts,
+        limit: usize,
+        theme: Theme,
+        cx: &Context<LibraryView>,
+    ) -> Option<Div> {
+        if self.is_new && facts.tags.is_empty() {
+            return None;
+        }
+        // What kind of book it is says more than what occurs in it.
+        let mut tags: Vec<_> = facts.tags.iter().collect();
+        tags.sort_by_key(|tag| !tag.is_category());
+        let chips = tags.into_iter().take(limit).map(|tag| {
+            let kind = match tag.is_category() {
+                true => Kind::Category,
+                false => Kind::Tag,
+            };
+            let link =
+                LibraryView::page_link(theme, kind, &tag.slug, &tag.label, None, cx);
+            let field = format!("tag:{}", tag.slug);
+            // Only an own tag can go without a trace.
+            let is_own = tag.category.is_empty();
+            let change = json!({ field: (!is_own).then_some("") });
+            let label = format!("{}: {}", TEXTS.remove_tag, tag.label);
+            let remove = theme
+                .button(SharedString::from(format!("no {}", tag.slug)), label, false)
+                .h(px(28.0))
+                .px_0()
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.change(change.clone(), window, cx);
+                }))
+                .child(icon(icon!("x"), theme.muted).size(px(14.0)));
+            let chip = div().flex().max_w_full().rounded_md().bg(theme.field);
+            chip.child(link)
+                .when(!self.is_new, |chip| chip.child(remove))
+        });
+        let chips = div().pt_3().flex().flex_wrap().gap_1().children(chips);
+        let add = (!self.is_new).then(|| quiet(self.tag.clone()));
+        Some(div().child(chips).children(add))
     }
 
     /// Adds a new book. None for a book without a file.
@@ -223,7 +418,23 @@ impl Details {
         Some(div().pt_5().flex().justify_center().child(button))
     }
 
-    fn menu(&self, theme: Theme, cx: &mut Context<LibraryView>) -> Div {
+    pub fn menu(
+        &self,
+        theme: Theme,
+        is_page: bool,
+        cx: &mut Context<LibraryView>,
+    ) -> Div {
+        let (label, picture) = match is_page {
+            true => (TEXTS.close_page, icon!("minimize-2")),
+            false => (TEXTS.open_page, icon!("maximize-2")),
+        };
+        let size =
+            theme
+                .icon_button("page", label, picture, false)
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.is_book_open = !is_page;
+                    cx.notify();
+                }));
         let more = theme
             .icon_button("more", TEXTS.more, icon!("ellipsis"), self.is_menu_open)
             .aria_expanded(self.is_menu_open)
@@ -262,6 +473,7 @@ impl Details {
             .justify_end()
             .when(!self.is_new, |it| it.child(more))
             .children(menu.map(deferred))
+            .child(size)
             .child(close)
     }
 

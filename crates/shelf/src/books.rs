@@ -8,6 +8,7 @@ use crate::{
     covers::RATIO,
     details::date_text,
     library_view::{Add, LibraryView},
+    places::label,
     texts::TEXTS,
     theme::{GAP, SERIF, Theme, icon, shadow},
 };
@@ -16,7 +17,8 @@ use gpui::{
     SharedString, Window, canvas, div, img, linear_color_stop, linear_gradient,
     prelude::*, px, relative, rgb, uniform_list,
 };
-use library::{Book, Order};
+use library::{Book, Kind, Order, Tag};
+use serde::{Deserialize, Serialize};
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
     ops::Range,
@@ -51,6 +53,98 @@ impl Layout {
     }
 }
 
+/// What the table can show.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum Column {
+    Title,
+    Author,
+    Series,
+    Shelf,
+    Rating,
+    Language,
+    Categories,
+    Tags,
+    Description,
+    Year,
+    Pages,
+    Lists,
+    Added,
+}
+
+impl Column {
+    pub const ALL: [Column; 13] = [
+        Column::Title,
+        Column::Author,
+        Column::Series,
+        Column::Shelf,
+        Column::Rating,
+        Column::Language,
+        Column::Categories,
+        Column::Tags,
+        Column::Description,
+        Column::Year,
+        Column::Pages,
+        Column::Lists,
+        Column::Added,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Column::Title => TEXTS.title,
+            Column::Author => TEXTS.author,
+            Column::Series => TEXTS.series,
+            Column::Shelf => TEXTS.shelf,
+            Column::Rating => TEXTS.rating,
+            Column::Language => TEXTS.language_heading,
+            Column::Categories => TEXTS.categories,
+            Column::Tags => TEXTS.tags,
+            Column::Description => TEXTS.description,
+            Column::Year => TEXTS.year,
+            Column::Pages => TEXTS.pages,
+            Column::Lists => TEXTS.lists,
+            Column::Added => TEXTS.added,
+        }
+    }
+
+    /// How the books can be sorted by it.
+    pub fn order(self) -> Option<Order> {
+        Some(match self {
+            Column::Title => Order::Title,
+            Column::Author => Order::Author,
+            Column::Series => Order::Series,
+            Column::Shelf => Order::Shelf,
+            Column::Rating => Order::Rating,
+            Column::Language => Order::Language,
+            Column::Year => Order::Year,
+            Column::Pages => Order::Pages,
+            Column::Added => Order::Added,
+            Column::Categories | Column::Tags | Column::Description | Column::Lists => {
+                return None;
+            }
+        })
+    }
+
+    /// For short values, which would otherwise be cut off beside many columns.
+    fn fixed_width(self) -> Option<f32> {
+        match self {
+            Column::Year | Column::Pages => Some(68.0),
+            Column::Rating | Column::Language => Some(100.0),
+            Column::Added | Column::Shelf => Some(116.0),
+            _ => None,
+        }
+    }
+
+    /// The part of the other columns in the rest of the width.
+    fn part(self) -> f32 {
+        match self {
+            _ if self.fixed_width().is_some() => 0.0,
+            Column::Title => 4.0,
+            Column::Description => 5.0,
+            _ => 2.5,
+        }
+    }
+}
+
 pub enum Picture {
     Loading,
     Missing,
@@ -65,7 +159,6 @@ impl LibraryView {
         }
 
         let is_table = self.layout == Layout::Table;
-        let is_catalogue = self.open_place == CATALOGUE;
         let list = match self.layout {
             Layout::Table => uniform_list(
                 "rows",
@@ -117,9 +210,7 @@ impl LibraryView {
             .relative()
             .flex()
             .flex_col()
-            .when(is_table && !is_catalogue, |it| {
-                it.child(self.table_head(theme, cx))
-            })
+            .when(is_table, |it| it.child(self.table_head(theme, window, cx)))
             .child(list)
             .when(!is_table && is_scrolled, |it| it.child(fade))
             .child(load_covers)
@@ -129,7 +220,16 @@ impl LibraryView {
         // With the focus, or else no shortcut would work.
         let middle = div().track_focus(&self.books).flex_1();
         let middle = middle.px(px(GAP)).text_color(theme.muted);
-        if self.open_place == CATALOGUE {
+        if !self.visit.filter.is_empty() {
+            let clear = theme
+                .button("clear all", TEXTS.clear_filter, false)
+                .text_color(theme.accent)
+                .on_click(cx.listener(|view, _, _, cx| view.clear_filter(cx)))
+                .child(TEXTS.clear_filter);
+            let clear = div().flex().ml(px(-10.0)).pt_2().child(clear);
+            return middle.child(TEXTS.nothing).child(clear);
+        }
+        if self.visit.is_catalogue() {
             return middle.child(TEXTS.nothing);
         }
 
@@ -155,8 +255,7 @@ impl LibraryView {
 
     /// Chooses how many covers are side by side and how wide they are.
     fn arrange(&mut self, window: &Window) {
-        let (left, right) = self.side_widths(window);
-        let width = f32::from(window.viewport_size().width) - left - right - GAP;
+        let width = self.middle_width(window) - GAP;
         let columns = (width / (COVER_WIDTH + GAP)).round().max(1.0);
         self.cover_width = width / columns - GAP;
         if columns as usize != self.columns {
@@ -202,6 +301,17 @@ impl LibraryView {
             is_chosen.then(|| self.ring(theme, window).rounded_lg().inset(px(-5.0)));
         // Arabic letters reach lower than Latin ones.
         let author = div().text_xs().line_height(px(20.0)).truncate();
+        let is_series = matches!(self.visit.page(), Some((Kind::Series, _)));
+        let below = match is_series && book.volume > 0 {
+            true => format!("{} {}", TEXTS.volume, book.volume),
+            false => book.author.clone(),
+        };
+        let is_known = self.visit.is_catalogue() && book.added > 0;
+        let mark = is_known.then(|| {
+            let mark = icon(icon!("check"), theme.on_accent).size(px(14.0));
+            let badge = div().absolute().top_2().right_2().p_1();
+            badge.rounded_full().bg(theme.accent).child(mark)
+        });
         div()
             .id(place)
             .role(Role::ListBoxOption)
@@ -216,12 +326,13 @@ impl LibraryView {
                 window.focus(&view.books, cx);
                 view.choose(place, window, cx);
                 if event.click_count() == 2 {
-                    view.read(window, cx);
+                    view.open_chosen(window, cx);
                 }
             }))
             .child(
                 cover(theme, picture, &book.title, &book.author, self.cover_width)
                     .relative()
+                    .children(mark)
                     .children(ring),
             )
             .child(
@@ -236,7 +347,7 @@ impl LibraryView {
                             .text_ellipsis()
                             .child(SharedString::from(&book.title)),
                     )
-                    .child(author.text_color(theme.muted).child(book.author.clone())),
+                    .child(author.text_color(theme.muted).child(below)),
             )
     }
 
@@ -275,14 +386,15 @@ impl LibraryView {
         let small_cover = cover(theme, picture, &book.title, "", SMALL_COVER_WIDTH);
         let mut small_cover = Some(small_cover.shadow_none());
 
-        let cells = cells(book).into_iter().zip(columns());
-        let cells = cells.map(|(text, (order, label, width))| {
-            let is_title = order == Order::Title;
+        let cells = self.table_columns(window).map(|(column, width)| {
+            let is_title = column == Column::Title;
+            let text = self.cell(column, book);
             div()
-                .id(label)
+                .id(column.name())
                 .role(Role::Cell)
                 .aria_label(text.clone())
-                .w(relative(width))
+                .w(px(width))
+                .flex_none()
                 .pr_4()
                 .flex()
                 .items_center()
@@ -305,7 +417,7 @@ impl LibraryView {
                 window.focus(&view.books, cx);
                 view.choose(place, window, cx);
                 if event.click_count() == 2 {
-                    view.read(window, cx);
+                    view.open_chosen(window, cx);
                 }
             }))
             .child(
@@ -323,28 +435,43 @@ impl LibraryView {
             )
     }
 
-    fn table_head(&self, theme: Theme, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let heads = columns().map(|(order, label, width)| {
+    fn table_head(
+        &self,
+        theme: Theme,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let is_catalogue = self.visit.is_catalogue();
+        let heads = self.table_columns(window).map(|(column, width)| {
+            let cell = div().w(px(width)).flex_none().flex();
+            let name = div().truncate().child(column.name());
+            let order = column.order().filter(|_| !is_catalogue);
+            let Some(order) = order else {
+                return cell.items_center().h(px(28.0)).pr_4().child(name);
+            };
             let is_chosen = self.order == order;
             let arrow = match order {
-                Order::Added => icon!("arrow-down"),
+                Order::Added | Order::Year | Order::Rating | Order::Pages => {
+                    icon!("arrow-down")
+                }
                 _ => icon!("arrow-up"),
             };
             let arrow = is_chosen.then(|| icon(arrow, theme.text).size(px(14.0)));
-            let name = theme
-                .button(label, label, false)
+            let head = theme
+                .button(column.name(), column.name(), false)
                 .role(Role::ColumnHeader)
                 .aria_selected(is_chosen)
                 .h(px(28.0))
                 .ml(px(-10.0))
+                .max_w_full()
                 .gap_1()
                 .when(is_chosen, |head| head.text_color(theme.text))
                 .on_click(cx.listener(move |view, _, window, cx| {
                     view.sort_by(order, window, cx);
                 }))
-                .child(label)
+                .child(name)
                 .children(arrow);
-            div().w(relative(width)).flex().child(name)
+            cell.child(head)
         });
         div()
             .mx(px(GAP - 8.0))
@@ -356,6 +483,63 @@ impl LibraryView {
             .border_b_1()
             .border_color(theme.hairline())
             .children(heads)
+    }
+
+    /// The chosen columns and how wide they are.
+    fn table_columns(
+        &self,
+        window: &Window,
+    ) -> impl Iterator<Item = (Column, f32)> + use<'_> {
+        let columns = self.settings.saved.columns.iter().copied();
+        let fixed: f32 = columns.clone().filter_map(Column::fixed_width).sum();
+        let parts: f32 = columns.clone().map(Column::part).sum();
+        let rest = (self.middle_width(window) - 2.0 * GAP - fixed).max(0.0);
+        columns.map(move |column| {
+            let width = column.fixed_width();
+            (column, width.unwrap_or(rest * column.part() / parts))
+        })
+    }
+
+    fn cell(&self, column: Column, book: &Book) -> SharedString {
+        let number = |number: i64| match number > 0 {
+            true => number.to_string().into(),
+            false => SharedString::default(),
+        };
+        let tags = |is_category: bool| {
+            let tags = book
+                .tags
+                .iter()
+                .filter_map(|it| self.newest.tags.get(&**it));
+            let tags = tags.filter(|tag| tag.is_category() == is_category);
+            let tags: Vec<_> = tags.map(|Tag { label, .. }| label.as_str()).collect();
+            tags.join(", ").into()
+        };
+        match column {
+            Column::Title => SharedString::from(&book.title),
+            Column::Author => SharedString::from(&book.author),
+            Column::Series if book.volume > 0 => {
+                format!("{} {}", book.series, book.volume).into()
+            }
+            Column::Series => SharedString::from(&book.series),
+            Column::Shelf => label(Kind::Shelf, &book.shelf),
+            Column::Rating => label(Kind::Rating, &book.rating.to_string()),
+            Column::Language => label(Kind::Language, book.spoken()),
+            Column::Categories => tags(true),
+            Column::Tags => tags(false),
+            Column::Description => SharedString::from(&book.description),
+            Column::Year => number(book.year),
+            Column::Pages => number(book.pages),
+            Column::Lists => {
+                let lists = self.places.iter().filter(|it| {
+                    let is_same = |list: &String| *list == it.field;
+                    book.lists.iter().any(is_same)
+                });
+                let lists: Vec<_> = lists.map(|it| it.name.as_ref()).collect();
+                lists.join(", ").into()
+            }
+            Column::Added if book.added > 0 => date_text(book.added).into(),
+            Column::Added => SharedString::default(),
+        }
     }
 
     fn is_chosen(&self, place: usize) -> bool {
@@ -426,26 +610,4 @@ fn cloth(title: &str) -> Rgba {
     let mut hasher = DefaultHasher::new();
     title.hash(&mut hasher);
     rgb(CLOTH[hasher.finish() as usize % CLOTH.len()])
-}
-
-/// The order a column sorts by, its name and its part of the width.
-fn columns() -> [(Order, &'static str, f32); 4] {
-    [
-        (Order::Title, TEXTS.title, 0.42),
-        (Order::Author, TEXTS.author, 0.26),
-        (Order::Shelf, TEXTS.shelf, 0.17),
-        (Order::Added, TEXTS.added, 0.15),
-    ]
-}
-
-fn cells(book: &Book) -> [SharedString; 4] {
-    let shelves = TEXTS.shelves();
-    let shelf = shelves.iter().find(|(shelf, ..)| *shelf == book.shelf);
-    let added = (book.added > 0).then(|| date_text(book.added));
-    [
-        SharedString::from(&book.title),
-        SharedString::from(&book.author),
-        shelf.map_or("", |(_, name, _)| name).into(),
-        added.unwrap_or_default().into(),
-    ]
 }
