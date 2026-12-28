@@ -104,7 +104,7 @@ impl LibraryView {
                 row(text).child(download).children(delete)
             }
         };
-        section(TEXTS.catalogue)
+        section(theme, icon!("search"), TEXTS.catalogue)
             .child(row)
             .child(note(theme, TEXTS.catalogue_note))
     }

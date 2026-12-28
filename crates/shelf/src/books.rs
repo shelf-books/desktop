@@ -6,8 +6,8 @@
 use crate::{
     catalogue::CATALOGUE,
     covers::RATIO,
-    details::{DETAILS_WIDTH, date_text},
-    library_view::{Add, LibraryView, SIDEBAR_WIDTH},
+    details::date_text,
+    library_view::{Add, LibraryView},
     texts::TEXTS,
     theme::{GAP, SERIF, Theme, icon, shadow},
 };
@@ -155,10 +155,8 @@ impl LibraryView {
 
     /// Chooses how many covers are side by side and how wide they are.
     fn arrange(&mut self, window: &Window) {
-        let has_details = self.details.is_some();
-        let details = if has_details { DETAILS_WIDTH } else { 0.0 };
-        let window_width = f32::from(window.viewport_size().width);
-        let width = window_width - SIDEBAR_WIDTH - details - GAP;
+        let (left, right) = self.side_widths(window);
+        let width = f32::from(window.viewport_size().width) - left - right - GAP;
         let columns = (width / (COVER_WIDTH + GAP)).round().max(1.0);
         self.cover_width = width / columns - GAP;
         if columns as usize != self.columns {

@@ -40,6 +40,7 @@ mod measure;
 mod pages;
 mod reader;
 mod settings;
+mod sides;
 mod texts;
 mod theme;
 
