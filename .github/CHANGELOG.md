@@ -23,6 +23,8 @@ There is no release yet. What the first one will have:
 - **Covers** come from the book, else from [shlf.bid](https://shlf.bid).
 - **Sync**: pair phones by a QR code and computers by typing it. Books, covers, notes and
   reading progress then stay the same on all of them while Shelf is open.
+- **Sides**: drag the edges of both sides to resize or close them. A button beside the heading,
+  or Ctrl+B, opens and closes the left one. Shelf remembers the sizes.
 - **Settings**: folder of the books, light or dark, a switch for looking up books and covers,
   import from Calibre, Goodreads and StoryGraph, export as CSV or JSON, and a folder shared
   with Shelf for Android.

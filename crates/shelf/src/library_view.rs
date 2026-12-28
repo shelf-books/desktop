@@ -13,6 +13,7 @@ use crate::{
     pages::{self, Look, PageStyle, Typesetter},
     reader::{Reader, ReaderEvent, Request},
     settings::{OpenSettings, SettingsPage},
+    sides::ToggleLeft,
     texts::TEXTS,
     theme::{Colors, FONT, GAP, SERIF, Theme, icon, load_book_fonts, shadow},
 };
@@ -42,7 +43,6 @@ const ADDED_AT_ONCE: usize = 20;
 const TYPING_PAUSE: Duration = Duration::from_millis(250);
 const SEARCHING_PAUSE: Duration = Duration::from_secs(5);
 const MESSAGE_IS_SHOWN: Duration = Duration::from_secs(6);
-pub const SIDEBAR_WIDTH: f32 = 220.0;
 
 actions!(shelf, [Next, Previous, Find, Add, Undo, Remove, Leave]);
 
@@ -54,6 +54,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(secondary!("o"), Add, None),
         KeyBinding::new(secondary!("z"), Undo, None),
         KeyBinding::new(secondary!(","), OpenSettings, None),
+        KeyBinding::new(secondary!("b"), ToggleLeft, None),
         KeyBinding::new("escape", Leave, None),
         KeyBinding::new("delete", Remove, Some("Books")),
     ]);
@@ -161,6 +162,7 @@ pub struct LibraryView {
     pub place: Option<usize>,
     pub details: Option<Details>,
     pub books: FocusHandle,
+    pub left: FocusHandle,
     pub pictures: HashMap<(Layout, String), Picture>,
     loading: usize,
     pub columns: usize,
@@ -223,6 +225,7 @@ impl LibraryView {
             place: None,
             details: None,
             books: cx.focus_handle().tab_stop(true),
+            left: cx.focus_handle(),
             pictures: HashMap::new(),
             loading: 0,
             columns: 1,
@@ -964,7 +967,12 @@ impl LibraryView {
         }
     }
 
-    fn sidebar(&self, theme: Theme, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn sidebar(
+        &self,
+        theme: Theme,
+        width: f32,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
         let entries = self.places.iter().map(|place| {
             let Place { field, name, count } = place.clone();
             let shelves = TEXTS.shelves();
@@ -1017,7 +1025,8 @@ impl LibraryView {
             .id("sidebar")
             .role(Role::Navigation)
             .aria_label(TEXTS.shelf)
-            .w(px(SIDEBAR_WIDTH))
+            .track_focus(&self.left)
+            .w(px(width))
             .h_full()
             .flex_none()
             .px_3()
@@ -1061,6 +1070,7 @@ impl LibraryView {
             .gap_1()
             .px(px(GAP))
             .py_5()
+            .child(self.left_button(theme, cx))
             .child(
                 div()
                     .flex_1()
@@ -1104,17 +1114,22 @@ impl LibraryView {
             return div().size_full().child(reader.clone());
         }
 
-        let area = div().size_full().flex().child(self.sidebar(theme, cx));
+        let (left, right) = self.side_widths(window);
+        let sidebar = (left > 0.0).then(|| self.sidebar(theme, left, cx));
+        let area = div().size_full().flex().children(sidebar);
         if self.settings.is_open {
-            return area.child(self.settings_page(theme, window, cx));
+            let area = area.child(self.settings_page(theme, window, cx));
+            return self.with_edges(area, theme, window, cx);
         }
 
         let books = self.all_books(window, cx);
         let details = self.details.as_ref();
-        let details = details.map(|details| details.render(window, cx));
+        let details = details.map(|details| details.render(right, window, cx));
         let middle = div().flex_1().min_w_0().h_full().flex().flex_col();
-        area.child(middle.child(self.head(theme, cx)).child(books))
-            .children(details)
+        let area = area
+            .child(middle.child(self.head(theme, cx)).child(books))
+            .children(details);
+        self.with_edges(area, theme, window, cx)
     }
 
     /// Floats over the bottom edge.
@@ -1202,6 +1217,7 @@ impl Render for LibraryView {
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::leave))
             .on_action(cx.listener(Self::open_settings))
+            .on_action(cx.listener(Self::toggle_left))
             .on_key_down(cx.listener(Self::pressed))
             .on_drop(cx.listener(|view, dropped: &ExternalPaths, window, cx| {
                 view.add(dropped.paths().to_vec(), window, cx);

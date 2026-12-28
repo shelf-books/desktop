@@ -98,6 +98,8 @@ pub struct Texts {
     pub broken_page: &'static str,
     pub settings: &'static str,
     pub change_folder: &'static str,
+    pub open_sidebar: &'static str,
+    pub close_sidebar: &'static str,
     pub choose_folder: &'static str,
     pub books_note: &'static str,
     pub folder_missing: &'static str,
@@ -246,6 +248,8 @@ const ENGLISH: Texts = Texts {
     broken_page: "This page cannot be shown",
     settings: "Settings",
     change_folder: "Change",
+    open_sidebar: "Open the side bar",
+    close_sidebar: "Close the side bar",
     choose_folder: "Choose folder",
     books_note: "New books are copied here. Files you already have stay where they are.",
     folder_missing: "This folder is not there right now. Until it is back, new books go \
@@ -402,6 +406,8 @@ const GERMAN: Texts = Texts {
     broken_page: "Diese Seite lässt sich nicht anzeigen",
     settings: "Einstellungen",
     change_folder: "Ändern",
+    open_sidebar: "Seitenleiste öffnen",
+    close_sidebar: "Seitenleiste schließen",
     choose_folder: "Ordner wählen",
     books_note: "Neue Bücher werden hierher kopiert. Vorhandene Dateien bleiben, wo sie \
         sind.",

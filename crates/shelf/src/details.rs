@@ -16,7 +16,6 @@ use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use library::put_on;
 use serde_json::{Map, Value, json};
 
-pub const DETAILS_WIDTH: f32 = 320.0;
 pub const LARGE_COVER_WIDTH: f32 = 160.0;
 
 /// What is known about the chosen book.
@@ -152,6 +151,7 @@ impl Details {
 
     pub fn render(
         &self,
+        width: f32,
         window: &mut Window,
         cx: &mut Context<LibraryView>,
     ) -> Stateful<Div> {
@@ -168,7 +168,7 @@ impl Details {
             .id("details")
             .role(Role::Complementary)
             .aria_label(title.to_owned())
-            .w(px(DETAILS_WIDTH))
+            .w(px(width))
             .h_full()
             .flex_none()
             .overflow_y_scroll()

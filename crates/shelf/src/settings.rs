@@ -9,8 +9,9 @@ use crate::{
     details::{labelled, time_text},
     folders::Folders,
     library_view::{Librarian, LibraryView, Message},
+    sides::Sides,
     texts::TEXTS,
-    theme::{Colors, GAP, SERIF, Theme, choose_colors},
+    theme::{Colors, GAP, SERIF, Theme, choose_colors, icon},
 };
 use anyhow::{Context as _, Result, ensure};
 use gpui::{
@@ -33,9 +34,11 @@ use std::{
 use tempfile::NamedTempFile;
 
 const SECTIONS: usize = 8;
-/// Its place on the page.
-pub const DEVICES_SECTION: usize = 5;
-const PAGE_WIDTH: f32 = 600.0;
+/// Its row on the page.
+pub const DEVICES_ROW: usize = 3;
+/// Of the page, from which two sections are side by side.
+const TWO_COLUMNS: f32 = 720.0;
+const LINE_WIDTH: f32 = 640.0;
 const IMPORTED_AT_ONCE: usize = 20;
 /// So that many changes in a row are exchanged only once.
 const SYNC_DELAY: Duration = Duration::from_secs(2);
@@ -59,6 +62,7 @@ pub struct Settings {
     /// Whether to ask others for books and covers.
     pub is_online: bool,
     pub shared_folder: Option<PathBuf>,
+    pub sides: Sides,
 }
 
 impl Default for Settings {
@@ -68,6 +72,7 @@ impl Default for Settings {
             colors: None,
             is_online: true,
             shared_folder: None,
+            sides: Sides::default(),
         }
     }
 }
@@ -171,7 +176,7 @@ impl LibraryView {
         cx.notify();
     }
 
-    fn change_settings(
+    pub fn change_settings(
         &mut self,
         change: impl FnOnce(&mut Settings),
         window: &mut Window,
@@ -386,8 +391,8 @@ impl LibraryView {
             self.online_section(theme, cx),
             self.catalogue_section(theme, cx),
             self.files_section(theme, cx),
-            self.devices_section(theme, cx),
             self.shared_section(theme, cx),
+            self.devices_section(theme, cx),
             credits_section(theme),
         ];
         let handles = &self.settings.sections;
@@ -395,17 +400,27 @@ impl LibraryView {
             .iter()
             .position(|it| it.contains_focused(window, cx));
         if let Some(section) = focused.filter(|_| window.last_input_was_keyboard()) {
-            self.settings.scroll.scroll_to_item(section);
+            // The last two have a row of their own.
+            let row = (section / 2).max(section.saturating_sub(3));
+            self.settings.scroll.scroll_to_item(row);
         }
         let sections = sections.into_iter().zip(handles);
-        let sections = sections.map(|(section, handle)| section.track_focus(handle));
+        let mut sections = sections.map(|(section, handle)| section.track_focus(handle));
+
+        let (left, _) = self.side_widths(window);
+        let width = f32::from(window.viewport_size().width) - left;
+        let is_wide = width >= TWO_COLUMNS;
+        let rows = [2, 2, 2, 1, 1].map(|count| {
+            let row = div().flex().when(!is_wide, |row| row.flex_col());
+            row.gap_4().pb_4().children(sections.by_ref().take(count))
+        });
 
         let title = div()
-            .px(px(GAP))
-            .py_5()
             .font_family(SERIF)
             .text_size(px(28.0))
             .line_height(px(36.0));
+        let head = div().px(px(GAP)).py_5().flex().items_center().gap_1();
+        let head = head.child(self.left_button(theme, cx));
         div()
             .flex_1()
             .min_w_0()
@@ -413,7 +428,7 @@ impl LibraryView {
             .flex()
             .flex_col()
             .track_focus(&self.settings.focus)
-            .child(title.child(TEXTS.settings))
+            .child(head.child(title.child(TEXTS.settings)))
             .child(
                 div()
                     .id("settings page")
@@ -424,7 +439,7 @@ impl LibraryView {
                     .min_h_0()
                     .overflow_y_scroll()
                     .px(px(GAP))
-                    .children(sections),
+                    .children(rows),
             )
     }
 
@@ -439,7 +454,7 @@ impl LibraryView {
             true => format!("{} {}", TEXTS.folder_missing, self.folders.books.display()),
             false => TEXTS.books_note.into(),
         };
-        section(TEXTS.books)
+        section(theme, icon!("library"), TEXTS.books)
             .child(row(folder.display().to_string()).child(change))
             .child(note(theme, text))
     }
@@ -454,14 +469,24 @@ impl LibraryView {
             theme
                 .button(label, label, self.settings.saved.colors == colors)
                 .role(Role::RadioButton)
+                .h_auto()
+                .p_2()
+                .flex_col()
+                .child(sample(theme, colors))
                 .on_click(cx.listener(move |view, _, window, cx| {
                     view.set_colors(colors, window, cx);
                 }))
                 .child(label)
         });
-        let choices = div().flex().gap_1().ml(px(-10.0)).children(choices);
+        let choices = div()
+            .flex()
+            .flex_wrap()
+            .gap_1()
+            .ml(px(-10.0))
+            .children(choices);
         let choices = choices.id("colors").role(Role::RadioGroup);
-        section(TEXTS.appearance).child(choices.aria_label(TEXTS.appearance))
+        section(theme, icon!("palette"), TEXTS.appearance)
+            .child(choices.aria_label(TEXTS.appearance))
     }
 
     fn online_section(&self, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
@@ -485,7 +510,7 @@ impl LibraryView {
             .on_click(cx.listener(|view, _, window, cx| view.switch_online(window, cx)))
             .child(div().flex_1().child(TEXTS.look_up))
             .child(track.child(knob));
-        section(TEXTS.online)
+        section(theme, icon!("globe"), TEXTS.online)
             .child(switch)
             .child(note(theme, TEXTS.online_note))
     }
@@ -518,7 +543,7 @@ impl LibraryView {
                 view.export(name, export, window, cx);
             }))
         });
-        section(TEXTS.import_export)
+        section(theme, icon!("arrow-left-right"), TEXTS.import_export)
             .child(labelled(
                 theme,
                 TEXTS.import,
@@ -554,7 +579,7 @@ impl LibraryView {
             None => div().flex().ml(px(-10.0)).child(choose),
         };
         let state = self.settings.last_sync.as_ref().map(Sync::text);
-        section(TEXTS.shared_folder)
+        section(theme, icon!("folder-sync"), TEXTS.shared_folder)
             .child(row)
             .children(state.map(|state| note(theme, state)))
             .child(note(theme, TEXTS.shared_note))
@@ -617,7 +642,7 @@ fn credits_section(theme: Theme) -> Stateful<Div> {
     let iroh = "iroh, n0 (MIT, Apache-2.0)";
     let text = |text| div().px(px(10.0)).child(note(theme, text));
     let version = concat!(env!("CARGO_PKG_VERSION"), " (MIT)");
-    section(TEXTS.credits)
+    section(theme, icon!("info"), TEXTS.credits)
         .child(labelled(theme, "Shelf", text(version)))
         .child(labelled(theme, TEXTS.source, div().flex().child(source)))
         .child(labelled(theme, TEXTS.fonts, text(fonts)))
@@ -625,21 +650,58 @@ fn credits_section(theme: Theme) -> Stateful<Div> {
         .child(labelled(theme, TEXTS.connection, text(iroh)))
 }
 
-pub fn section(title: &'static str) -> Stateful<Div> {
+/// The window in small in these colours. Without a choice it is half light, half dark.
+fn sample(theme: Theme, colors: Option<Colors>) -> Div {
+    let parts = match colors {
+        Some(colors) => vec![colors],
+        None => vec![Colors::Light, Colors::Dark],
+    };
+    let parts = parts.into_iter().map(|colors| {
+        let colors = colors.theme();
+        let line = |color| div().h(px(4.0)).rounded_full().bg(color);
+        let side = div().w(px(12.0)).h_full().flex_none().bg(colors.side);
+        let lines = div().flex_1().p_2().flex().flex_col().gap_1();
+        let lines = lines.child(line(colors.accent)).child(line(colors.muted));
+        div()
+            .flex_1()
+            .flex()
+            .bg(colors.page)
+            .child(side)
+            .child(lines)
+    });
+    div()
+        .w(px(104.0))
+        .h(px(60.0))
+        .flex()
+        .overflow_hidden()
+        .rounded_md()
+        .border_1()
+        .border_color(theme.hairline())
+        .children(parts)
+}
+
+pub fn section(theme: Theme, picture: &[u8], title: &'static str) -> Stateful<Div> {
     let heading = div()
         .id("heading")
         .role(Role::Heading)
         .aria_label(title)
-        .pb_1()
+        .pb_2()
+        .flex()
+        .items_center()
+        .gap_2()
         .font_family(SERIF)
         .text_xl()
-        .line_height(px(28.0));
+        .line_height(px(28.0))
+        .child(icon(picture, theme.muted));
     div()
         .id(title)
         .role(Role::Region)
         .aria_label(title)
-        .max_w(px(PAGE_WIDTH))
-        .pb_8()
+        .flex_1()
+        .min_w_0()
+        .p_5()
+        .rounded_xl()
+        .bg(theme.side)
         .flex()
         .flex_col()
         .child(heading.child(title))
@@ -663,6 +725,7 @@ pub fn note(theme: Theme, text: impl Into<SharedString>) -> Stateful<Div> {
         .id(text.clone())
         .role(Role::Paragraph)
         .aria_label(text.clone())
+        .max_w(px(LINE_WIDTH))
         .text_color(theme.muted)
         .child(text)
 }
@@ -729,8 +792,8 @@ mod tests {
         cx.simulate_keystrokes(secondary!(","));
         assert!(view.read_with(cx, |view, _| view.settings.is_open));
 
-        // The folder, three choices of colours, then the switch.
-        cx.simulate_keystrokes("tab tab tab tab tab space");
+        // The side bar, the folder, three choices of colours, then the switch.
+        cx.simulate_keystrokes("tab tab tab tab tab tab space");
         wait(&view, cx, |_| !saved(folder.path()).is_online);
         cx.simulate_keystrokes("shift-tab enter");
         wait(&view, cx, |_| {
@@ -795,7 +858,7 @@ mod tests {
         let (moved, moved_path) = add("moved.txt");
 
         cx.simulate_keystrokes(secondary!(","));
-        cx.simulate_keystrokes("tab enter");
+        cx.simulate_keystrokes("tab tab enter");
         let books = folder.path().join("other");
         fs::create_dir(&books).unwrap();
         choose(&books, cx);
