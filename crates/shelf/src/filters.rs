@@ -12,8 +12,8 @@ use crate::{
     theme::{GAP, Theme, icon, shadow},
 };
 use gpui::{
-    AnyElement, Context, Div, Entity, FocusHandle, Role, SharedString, Stateful, Task,
-    Window, anchored, deferred, div, point, prelude::*, px,
+    AnyElement, Context, Div, Entity, FocusHandle, Pixels, Point, Role, SharedString,
+    Stateful, Task, Window, anchored, deferred, div, point, prelude::*, px,
 };
 use library::{Entry, Kind};
 use std::collections::BTreeSet;
@@ -29,10 +29,20 @@ pub enum Menu {
     Filter(Kind),
     Sort,
     Columns,
+    /// What can be done with the chosen books.
+    Books,
+    /// What can be done with `Menus::list`.
+    List,
+    /// For the new name of `Menus::list`.
+    Name,
 }
 
 pub struct Menus {
     pub open: Option<Menu>,
+    /// Where it is, unless it is below its button.
+    pub at: Option<Point<Pixels>>,
+    pub list: SharedString,
+    pub name: Entity<Field>,
     /// Of the kind that is open.
     values: Vec<Entry>,
     search: Entity<Field>,
@@ -54,8 +64,24 @@ impl Menus {
             }
         };
         cx.subscribe(&search, typed).detach();
+        let role = Role::TextInput;
+        let name = cx.new(|cx| Field::new(TEXTS.name, TEXTS.name, role, window, cx));
+        let named = |view: &mut LibraryView,
+                     _: &Entity<Field>,
+                     event: &FieldEvent,
+                     window: &mut Window,
+                     cx: &mut Context<LibraryView>| {
+            let is_open = view.menu.open == Some(Menu::Name);
+            if is_open && matches!(event, FieldEvent::Done) {
+                view.name_given(window, cx);
+            }
+        };
+        cx.subscribe_in(&name, window, named).detach();
         Menus {
             open: None,
+            at: None,
+            list: SharedString::default(),
+            name,
             values: Vec::new(),
             search,
             focus: cx.focus_handle(),
@@ -69,8 +95,16 @@ impl Menus {
 }
 
 impl LibraryView {
-    fn open_choice(&mut self, menu: Menu, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_choice(
+        &mut self,
+        menu: Menu,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.menu.open = Some(menu);
+        if !matches!(menu, Menu::Books | Menu::List | Menu::Name) {
+            self.menu.at = None;
+        }
         self.menu.search.update(cx, |search, cx| search.clear(cx));
         let focus = match menu {
             Menu::Filter(kind) => {
@@ -78,10 +112,32 @@ impl LibraryView {
                 self.load_values(kind, cx);
                 self.menu.search.read(cx).focus.clone()
             }
+            Menu::Name => self.menu.name.read(cx).focus.clone(),
             _ => self.menu.focus.clone(),
         };
         window.focus(&focus, cx);
         cx.notify();
+    }
+
+    pub fn open_menu_at(
+        &mut self,
+        menu: Menu,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.menu.at = Some(at);
+        self.open_choice(menu, window, cx);
+    }
+
+    pub fn menu_at_point(
+        &self,
+        theme: Theme,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        let (menu, at) = (self.menu.open?, self.menu.at?);
+        Some(self.popup(menu, Some(at), theme, window, cx))
     }
 
     pub fn close_choice(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -261,7 +317,7 @@ impl LibraryView {
         cx: &Context<Self>,
     ) -> Div {
         let open = is_open.then_some(self.menu.open).flatten();
-        let popup = open.map(|menu| self.popup(menu, theme, window, cx));
+        let popup = open.map(|menu| self.popup(menu, None, theme, window, cx));
         let button = button.on_click(cx.listener(move |view, _, window, cx| {
             view.open_choice(menu, window, cx);
         }));
@@ -271,6 +327,7 @@ impl LibraryView {
     fn popup(
         &self,
         menu: Menu,
+        at: Option<Point<Pixels>>,
         theme: Theme,
         window: &Window,
         cx: &Context<Self>,
@@ -320,6 +377,10 @@ impl LibraryView {
             .children(back)
             .child(list);
         let menu = anchored().snap_to_window_with_margin(px(8.0)).child(menu);
+        let menu = match at {
+            Some(at) => menu.position(at),
+            None => menu,
+        };
         div()
             .absolute()
             .top(px(38.0))
@@ -384,6 +445,9 @@ impl LibraryView {
                 });
                 choices.collect()
             }
+            Menu::Books => self.book_actions(theme, cx),
+            Menu::List => self.list_actions(theme, cx),
+            Menu::Name => vec![self.menu.name.clone().into_any_element()],
         }
     }
 

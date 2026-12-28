@@ -27,6 +27,12 @@ There is no release yet. What the first one will have:
 - **Table** with the columns you choose, such as series, tags, description, year or pages.
 - **Details**: shelf, rating, notes, dates, lists, series and tags of each book, beside the
   others or on a page of its own.
+- **Corrections**: change the title, author, series, language, year, pages and ISBN of a book.
+  What you write stays when the catalogue is asked again.
+- **Several books at once**: select them with Ctrl or Shift and a click or the arrow keys, or
+  all with Ctrl+A, then rate, tag, move, correct or remove them in one step.
+- **Menus**: a right click, or Shift+F10, shows what can be done with a book. That of a list
+  renames or deletes it.
 - **Command line**: `shelf-books import`, `export` and `check` add books, also from Calibre,
   Goodreads and StoryGraph, write them to CSV or JSON, and find missing or broken files.
 - **Covers** come from the book, else from [shlf.bid](https://shlf.bid).

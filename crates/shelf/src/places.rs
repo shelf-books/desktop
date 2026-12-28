@@ -230,6 +230,10 @@ impl LibraryView {
         self.is_biography_open = false;
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.place = None;
+        if self.several.is_some() {
+            self.forget_selected();
+            self.chosen = None;
+        }
         self.show_books(cx);
         self.load_page(cx);
         cx.notify();

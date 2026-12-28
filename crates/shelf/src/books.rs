@@ -13,9 +13,9 @@ use crate::{
     theme::{GAP, SERIF, Theme, icon, shadow},
 };
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, ObjectFit, RenderImage, Rgba, Role,
-    SharedString, Window, canvas, div, img, linear_color_stop, linear_gradient,
-    prelude::*, px, relative, rgb, uniform_list,
+    AnyElement, ClickEvent, Context, Div, MouseButton, MouseDownEvent, ObjectFit,
+    RenderImage, Rgba, Role, SharedString, Window, canvas, div, img, linear_color_stop,
+    linear_gradient, prelude::*, px, relative, rgb, uniform_list,
 };
 use library::{Book, Kind, Order, Tag};
 use serde::{Deserialize, Serialize};
@@ -302,8 +302,8 @@ impl LibraryView {
         let picture = self.pictures.get(&(self.layout, book.item.clone()));
         let picture = picture.unwrap_or(&Picture::Loading);
         let is_chosen = self.is_chosen(place);
-        let ring =
-            is_chosen.then(|| self.ring(theme, window).rounded_lg().inset(px(-5.0)));
+        let ring = self.ring(place, theme, window, cx);
+        let ring = ring.map(|ring| ring.rounded_lg().inset(px(-5.0)));
         // Arabic letters reach lower than Latin ones.
         let author = div().text_xs().line_height(px(20.0)).truncate();
         let is_series = matches!(self.visit.page(), Some((Kind::Series, _)));
@@ -336,12 +336,14 @@ impl LibraryView {
             .w(px(self.cover_width))
             .cursor_pointer()
             .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
-                window.focus(&view.books, cx);
-                view.choose(place, window, cx);
-                if event.click_count() == 2 {
-                    view.open_chosen(window, cx);
-                }
+                view.click_book(place, event, window, cx);
             }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |view, event: &MouseDownEvent, window, cx| {
+                    view.open_book_menu(place, event.position, window, cx);
+                }),
+            )
             .child(
                 cover(theme, picture, &book.title, &book.author, self.cover_width)
                     .relative()
@@ -365,14 +367,6 @@ impl LibraryView {
             )
     }
 
-    /// Around the chosen book, stronger while the keyboard moves it.
-    fn ring(&self, theme: Theme, window: &Window) -> Div {
-        let has_focus = self.books.is_focused(window);
-        let strength = if has_focus { 1.0 } else { 0.5 };
-        let ring = div().absolute().border_2();
-        ring.border_color(theme.accent.alpha(strength))
-    }
-
     fn table_rows(
         &mut self,
         rows: Range<usize>,
@@ -394,7 +388,8 @@ impl LibraryView {
     ) -> impl IntoElement + use<> {
         let book = &self.shelf.books[self.shown[place]];
         let is_chosen = self.is_chosen(place);
-        let ring = is_chosen.then(|| self.ring(theme, window).rounded_md().inset_0());
+        let ring = self.ring(place, theme, window, cx);
+        let ring = ring.map(|ring| ring.rounded_md().inset_0());
         let picture = self.pictures.get(&(self.layout, book.item.clone()));
         let picture = picture.unwrap_or(&Picture::Loading);
         let small_cover = cover(theme, picture, &book.title, "", SMALL_COVER_WIDTH);
@@ -428,12 +423,14 @@ impl LibraryView {
             .px(px(GAP - 8.0))
             .cursor_pointer()
             .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
-                window.focus(&view.books, cx);
-                view.choose(place, window, cx);
-                if event.click_count() == 2 {
-                    view.open_chosen(window, cx);
-                }
+                view.click_book(place, event, window, cx);
             }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |view, event: &MouseDownEvent, window, cx| {
+                    view.open_book_menu(place, event.position, window, cx);
+                }),
+            )
             .child(
                 div()
                     .relative()
@@ -557,7 +554,40 @@ impl LibraryView {
     }
 
     fn is_chosen(&self, place: usize) -> bool {
-        self.place == Some(place) && self.chosen.is_some()
+        match self.several {
+            Some(_) => {
+                let book = &self.shelf.books[self.shown[place]];
+                self.selected.contains(&book.item)
+            }
+            None => self.place == Some(place) && self.chosen.is_some(),
+        }
+    }
+
+    /// Around the chosen book, stronger while the keyboard moves it. It also remembers
+    /// where that is, for a menu opened by a key.
+    fn ring(
+        &self,
+        place: usize,
+        theme: Theme,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        if !self.is_chosen(place) {
+            return None;
+        }
+        let is_last = self.place == Some(place);
+        let has_focus = self.books.is_focused(window) && is_last;
+        let strength = if has_focus { 1.0 } else { 0.5 };
+        let view = cx.entity();
+        let remember = canvas(
+            move |bounds, _, cx| {
+                view.update(cx, |view, _| view.chosen_at = bounds.center())
+            },
+            |_, (), _, _| {},
+        );
+        let remember = is_last.then(|| remember.absolute().size_full());
+        let ring = div().absolute().border_2().children(remember);
+        Some(ring.border_color(theme.accent.alpha(strength)))
     }
 }
 

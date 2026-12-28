@@ -5,10 +5,10 @@ use crate::{
     books::{Layout, Picture},
     catalogue::CATALOGUE,
     covers::Covers,
-    details::{Details, LARGE_COVER_WIDTH, date_text},
+    details::{Details, LARGE_COVER_WIDTH},
     devices::{Devices, Link},
     field::{Field, FieldEvent},
-    filters::Menus,
+    filters::{Menu, Menus},
     folders::Folders,
     measure::Measurement,
     pages::{self, Look, PageStyle, Typesetter},
@@ -16,6 +16,7 @@ use crate::{
     reader::{Reader, ReaderEvent, Request},
     recommendations::{FOR_YOU, recommended},
     settings::{OpenSettings, SettingsPage},
+    several::{EditBook, OpenMenu, SelectAll, Several},
     sides::ToggleLeft,
     suggestions::Suggestions,
     texts::TEXTS,
@@ -25,12 +26,14 @@ use anyhow::{Result, anyhow};
 use futures::{channel::oneshot, future::BoxFuture};
 use gpui::{
     App, Context, Div, Entity, ExternalPaths, FocusHandle, KeyBinding, KeyDownEvent,
-    MouseButton, NavigationDirection, PathPromptOptions, Role, ScrollStrategy,
-    SharedString, Task, UniformListScrollHandle, Window, actions, div, prelude::*, px,
-    relative,
+    MouseButton, MouseDownEvent, NavigationDirection, PathPromptOptions, Pixels, Point,
+    Role, ScrollStrategy, SharedString, Task, UniformListScrollHandle, Window, actions,
+    div, prelude::*, px, relative,
 };
 use jiff::Timestamp;
-use library::{Change, Entry, Kind, Library, Order, Shelf, find_books};
+use library::{
+    Change, Entry, Kind, Library, Order, Shelf, find_books, is_unknown, put_on,
+};
 use serde_json::{Map, Value, json};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -63,6 +66,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", Leave, None),
         KeyBinding::new(BACK_KEY, Back, None),
         KeyBinding::new("delete", Remove, Some("Books")),
+        KeyBinding::new(secondary!("a"), SelectAll, Some("Books")),
+        KeyBinding::new("f2", EditBook, Some("Books")),
+        KeyBinding::new("shift-f10", OpenMenu, Some("Books")),
+        KeyBinding::new("menu", OpenMenu, Some("Books")),
     ]);
 }
 
@@ -171,9 +178,7 @@ pub enum Message {
     /// Stays until it is closed.
     Failed(SharedString),
     Done(SharedString),
-    Removed,
-    /// A suggestion the user does not want.
-    Dismissed,
+    Undoable(SharedString),
 }
 
 pub struct LibraryView {
@@ -212,6 +217,13 @@ pub struct LibraryView {
     pub chosen: Option<String>,
     /// Where the chosen book is in `shown`.
     pub place: Option<usize>,
+    /// Empty unless there are several.
+    pub selected: HashSet<String>,
+    /// Where a range of selected books starts.
+    pub anchor: usize,
+    pub several: Option<Several>,
+    /// Where the chosen book is in the window.
+    pub chosen_at: Point<Pixels>,
     pub details: Option<Details>,
     /// Whether the details have the whole middle.
     pub is_book_open: bool,
@@ -297,6 +309,10 @@ impl LibraryView {
             values: Vec::new(),
             chosen: None,
             place: None,
+            selected: HashSet::new(),
+            anchor: 0,
+            several: None,
+            chosen_at: Point::default(),
             details: None,
             is_book_open: false,
             offered: None,
@@ -361,7 +377,11 @@ impl LibraryView {
         self.show_problem(format!("{}: {error:#}", TEXTS.failed), cx);
     }
 
-    fn show_problem(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+    pub fn show_problem(
+        &mut self,
+        text: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
         self.message = Some(Message::Failed(text.into()));
         cx.notify();
     }
@@ -552,6 +572,7 @@ impl LibraryView {
                 (view.shelf, view.shown) = (found.shelf, found.shown);
                 view.remember_names(&found.values);
                 (view.values, view.place) = (found.values, place);
+                view.keep_shown_selected(cx);
                 view.reasons = found.reasons;
                 view.is_loaded = true;
                 if let Some(error) = found.error {
@@ -622,7 +643,8 @@ impl LibraryView {
             return;
         };
         self.save_details(window, cx);
-        self.place = Some(place);
+        self.forget_selected();
+        (self.place, self.anchor) = (Some(place), place);
         self.chosen = Some(self.shelf.books[book].item.clone());
         self.scroll_to_place(ScrollStrategy::Nearest);
         self.load_details(window, cx);
@@ -635,22 +657,32 @@ impl LibraryView {
         if book.is_some_and(|&book| self.shelf.books[book].has_file) {
             return self.read(window, cx);
         }
-        self.is_book_open = book.is_some();
+        self.open_book_page(book.is_some(), window, cx);
+    }
+
+    /// The focus must not stay on what is gone, or else no shortcut would work.
+    pub fn open_book_page(
+        &mut self,
+        is_open: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.is_book_open = is_open;
+        window.focus(&self.books, cx);
         cx.notify();
     }
 
     pub fn load_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(item) = self.chosen.clone() else {
+        let Some(item) = self.chosen.clone().filter(|_| self.several.is_none()) else {
             return;
         };
         let book = item.clone();
         let work = move |library: &mut Library| library.store.item(&book);
         self.ask(window, cx, work, move |view, fields, window, cx| {
-            if view.chosen.as_ref() != Some(&item) {
+            if view.chosen.as_ref() != Some(&item) || view.several.is_some() {
                 return;
             }
-            // Only a mark that it is not wanted does not make it a book of the user.
-            let is_new = fields.contains_key("removed") || !fields.contains_key("title");
+            let is_new = is_unknown(&fields);
             let shown = view
                 .details
                 .as_ref()
@@ -670,7 +702,9 @@ impl LibraryView {
             }
             if let Some(details) = &mut view.details {
                 details.is_new = is_new;
-                details.update(fields, cx);
+                let mut books = view.newest.books.iter();
+                let book = books.find(|book| book.item == details.item);
+                details.update(fields, book, cx);
             }
             if is_other {
                 view.load_large_cover(window, cx);
@@ -721,17 +755,24 @@ impl LibraryView {
         }
     }
 
-    fn drop_details(&mut self, cx: &mut Context<Self>) {
+    pub fn drop_details(&mut self, cx: &mut Context<Self>) {
         let cover = self.details.take().map(|details| details.cover);
         if let Some(Picture::Ready(cover)) = cover {
             cx.drop_image(cover, None);
         }
     }
 
-    pub fn open_menu(&mut self, is_open: bool, cx: &mut Context<Self>) {
-        if let Some(details) = &mut self.details {
-            details.is_menu_open = is_open;
+    pub fn edit_details(
+        &mut self,
+        is_edited: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.save_details(window, cx);
+        if let Some(details) = self.details.as_mut().filter(|it| !it.is_new) {
+            details.is_edited = is_edited;
         }
+        window.focus(&self.books, cx);
         cx.notify();
     }
 
@@ -739,6 +780,7 @@ impl LibraryView {
         self.save_details(window, cx);
         self.drop_details(cx);
         self.is_book_open = false;
+        self.forget_selected();
         (self.chosen, self.place) = (None, None);
         if !self.search.read(cx).focus.is_focused(window) {
             window.focus(&self.books, cx);
@@ -750,61 +792,103 @@ impl LibraryView {
         let Some(details) = &self.details else {
             return;
         };
-        let (typed, is_understood) = details.take_typed(cx);
+        let (typed, problem) = details.take_typed(cx);
         if !typed.is_empty() {
             self.change(typed.into(), window, cx);
         }
-        if !is_understood {
-            let now = Timestamp::now().as_millisecond();
-            let text = format!("{}: {}", TEXTS.wrong_date, date_text(now));
-            self.message = Some(Message::Failed(text.into()));
-            cx.notify();
+        if let Some(problem) = problem {
+            self.show_problem(problem, cx);
         }
     }
 
-    /// Changes fields of the book whose details are shown.
+    /// Changes fields of the selected books, or of the one whose details are shown.
     pub fn change(&mut self, set: Value, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(details) = &self.details {
-            self.change_book(details.item.clone(), set, window, cx);
-        }
+        self.change_books(move |_| set.clone(), window, cx);
     }
 
-    fn change_book(
+    pub fn put_on(
         &mut self,
-        item: String,
-        set: Value,
+        shelf: &'static str,
+        is_there: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut set = set.as_object().cloned().unwrap_or_default();
-        let details = self
-            .details
-            .as_ref()
-            .filter(|it| it.is_new && it.item == item);
-        if let Some(details) = details {
-            set = details.with_found(set);
-        }
-        let time = None;
-        let change = Change { item, set, time };
-        self.message = None;
-        self.edit(window, cx, |library| library.change(vec![change]));
+        let set = move |book: &Map<String, Value>| match is_there {
+            true => json!({ "shelf": null }),
+            false => put_on(book, shelf),
+        };
+        self.change_books(set, window, cx);
     }
 
-    /// Removes the chosen book and goes to the one after it.
+    /// The books that a change is for.
+    pub fn items(&self) -> Vec<String> {
+        if self.several.is_some() {
+            return self.selected.iter().cloned().collect();
+        }
+        self.chosen.iter().cloned().collect()
+    }
+
+    /// `set` makes the change of a book from its fields. All are one step for `undo`.
+    pub fn change_books(
+        &mut self,
+        set: impl Fn(&Map<String, Value>) -> Value + Send + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let items = self.items();
+        let found = items.iter().map(|item| self.found_fields(item));
+        let books: Vec<_> = items.iter().cloned().zip(found).collect();
+        self.message = None;
+        self.edit(window, cx, move |library| {
+            let changes = books.into_iter().map(|(item, found)| {
+                let known = library.store.item(&item)?;
+                let found = found.filter(|_| is_unknown(&known));
+                let fields = found.as_ref().unwrap_or(&known);
+                let change = set(fields).as_object().cloned().unwrap_or_default();
+                let mut set = Map::new();
+                if let Some(found) = found {
+                    let now = Timestamp::now().as_millisecond();
+                    set = found;
+                    set.insert("added".into(), now.into());
+                    set.insert("removed".into(), Value::Null);
+                    set.insert("dismissed".into(), Value::Null);
+                }
+                set.extend(change);
+                let time = None;
+                Ok(Change { item, set, time })
+            });
+            let changes = changes.collect::<Result<_>>()?;
+            library.change(changes)
+        });
+        if items.len() > 1 {
+            let text = format!("{} {}", items.len(), TEXTS.changed);
+            self.show_for_a_moment(Message::Undoable(text.into()), cx);
+        }
+    }
+
+    /// Whether the chosen books are in the library, so that they can be removed.
+    pub fn has_own_chosen(&self) -> bool {
+        // Those of the last book are shown until the new ones are read.
+        let details = self.details.as_ref();
+        match details.filter(|it| Some(&it.item) == self.chosen.as_ref()) {
+            Some(details) => !details.is_new,
+            None => !self.visit.is_catalogue(),
+        }
+    }
+
+    /// Removes the chosen books and goes to the one after a single one.
     pub fn remove(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(item) = self.chosen.clone() else {
-            return;
-        };
-        if self.details.as_ref().is_some_and(|details| details.is_new) {
+        if !self.has_own_chosen() || self.items().is_empty() {
             return;
         }
-        self.change_book(item, json!({ "removed": true }), window, cx);
-        let next = self
-            .place
-            .and_then(|place| match place + 1 < self.shown.len() {
+        self.change(json!({ "removed": true }), window, cx);
+        let is_single = self.several.is_none();
+        let next = self.place.filter(|_| is_single).and_then(|place| {
+            match place + 1 < self.shown.len() {
                 true => Some(place + 1),
                 false => place.checked_sub(1),
-            });
+            }
+        });
         match next {
             Some(next) => self.choose(next, window, cx),
             None => self.close_details(window, cx),
@@ -813,7 +897,7 @@ impl LibraryView {
     }
 
     fn show_removed(&mut self, cx: &mut Context<Self>) {
-        self.show_for_a_moment(Message::Removed, cx);
+        self.show_for_a_moment(Message::Undoable(TEXTS.removed.into()), cx);
     }
 
     pub fn show_for_a_moment(&mut self, message: Message, cx: &mut Context<Self>) {
@@ -823,7 +907,7 @@ impl LibraryView {
             cx.background_executor().timer(MESSAGE_IS_SHOWN).await;
             view.update(cx, |view, cx| {
                 let is_brief =
-                    |it: &mut _| matches!(it, Message::Removed | Message::Done(_));
+                    |it: &mut _| matches!(it, Message::Undoable(_) | Message::Done(_));
                 view.message.take_if(is_brief);
                 cx.notify();
             })
@@ -976,10 +1060,8 @@ impl LibraryView {
         if self.suggestions.is_open() {
             return self.suggestions.close();
         }
-        let details = self.details.as_mut();
-        if let Some(details) = details.filter(|it| it.is_menu_open) {
-            details.is_menu_open = false;
-            return;
+        if self.details.as_ref().is_some_and(|it| it.is_edited) {
+            return self.edit_details(false, window, cx);
         }
         if self.is_book_open {
             self.is_book_open = false;
@@ -1037,7 +1119,10 @@ impl LibraryView {
             .place
             .map_or(0, |place| place.saturating_add_signed(step));
         cx.stop_propagation();
-        self.choose(next.min(last), window, cx);
+        match event.keystroke.modifiers.shift {
+            true => self.select_to(next.min(last), window, cx),
+            false => self.choose(next.min(last), window, cx),
+        }
     }
 
     /// Loads the covers of the screen and of one screen before and after it, a few at a
@@ -1128,8 +1213,19 @@ impl LibraryView {
                 Some(count) => format!("{name}, {count}"),
                 None => name.to_string(),
             };
+            let list = field.clone();
+            let is_list = field.starts_with("list:");
             let entry = theme
                 .button(field.clone(), label, is_open)
+                .when(is_list, |entry| {
+                    entry.on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |view, event: &MouseDownEvent, window, cx| {
+                            view.menu.list = list.clone();
+                            view.open_menu_at(Menu::List, event.position, window, cx);
+                        }),
+                    )
+                })
                 .on_click(cx.listener(move |view, _, _, cx| {
                     view.open_place(field.clone(), cx);
                 }))
@@ -1251,7 +1347,7 @@ impl LibraryView {
             let buttons = buttons.children(self.back_button(theme, cx));
             let buttons = buttons.child(div().flex_1());
             let buttons = buttons.child(details.menu(theme, true, cx));
-            let page = details.page(&facts, window, cx);
+            let page = details.page(&facts, &self.books, window, cx);
             let area = area.child(middle.child(buttons).child(page));
             return self.with_edges(area, theme, window, cx);
         }
@@ -1260,8 +1356,11 @@ impl LibraryView {
             Some(_) => self.index(window, cx),
             None => self.all_books(window, cx),
         };
-        let details = self.details.as_ref();
-        let details = details.map(|details| details.render(&facts, right, window, cx));
+        let details = match (&self.several, &self.details) {
+            (Some(several), _) => Some(self.several_page(several, right, theme, cx)),
+            (None, Some(it)) => Some(it.render(&facts, right, window, cx)),
+            _ => None,
+        };
         let is_list = self.visit.index().is_none();
         let middle = middle
             .child(self.head(theme, window, cx))
@@ -1276,11 +1375,10 @@ impl LibraryView {
     fn notice(&self, theme: Theme, cx: &Context<Self>) -> Option<Div> {
         let message = self.message.as_ref()?;
         let text = match message {
-            Message::Working(text) | Message::Failed(text) | Message::Done(text) => {
-                text.clone()
-            }
-            Message::Removed => TEXTS.removed.into(),
-            Message::Dismissed => TEXTS.dismissed.into(),
+            Message::Working(text)
+            | Message::Failed(text)
+            | Message::Done(text)
+            | Message::Undoable(text) => text.clone(),
         };
         let button = match message {
             Message::Working(_) | Message::Done(_) => None,
@@ -1292,7 +1390,7 @@ impl LibraryView {
                     cx.notify();
                 })))
             }
-            Message::Removed | Message::Dismissed => {
+            Message::Undoable(_) => {
                 let undo = theme.button("undo", TEXTS.undo, false).child(TEXTS.undo);
                 let undo = undo.text_color(theme.accent);
                 Some(undo.on_click(cx.listener(|view, _, window, cx| {
@@ -1360,6 +1458,11 @@ impl Render for LibraryView {
             .on_action(cx.listener(Self::back))
             .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(Self::toggle_left))
+            .on_action(cx.listener(Self::select_all))
+            .on_action(cx.listener(Self::open_menu_by_key))
+            .on_action(cx.listener(|view, _: &EditBook, window, cx| {
+                view.edit_details(true, window, cx);
+            }))
             .on_key_down(cx.listener(Self::pressed))
             .on_mouse_down(
                 MouseButton::Navigate(NavigationDirection::Back),
@@ -1371,6 +1474,7 @@ impl Render for LibraryView {
             .drag_over::<ExternalPaths>(move |it, _, _, _| it.bg(theme.field))
             .child(self.content(window, cx))
             .children(self.notice(theme, cx))
+            .children(self.menu_at_point(theme, window, cx))
     }
 }
 
