@@ -202,3 +202,25 @@ fn refuses_what_it_does_not_know() {
     let version = concat!("shelf-books ", env!("CARGO_PKG_VERSION"), "\n");
     assert_eq!(run(&home, &["--version"]), (0, version.into()));
 }
+
+#[test]
+fn asks_nobody_if_the_settings_say_so() {
+    let home = tempfile::tempdir().unwrap();
+    // A kept answer, named by its question, so that this test needs no internet.
+    let answer = r#"{"results": [{"id": 5, "language": "de", "title": "Momo",
+        "authors": [{"name": "Ende"}], "year": 1973}]}"#;
+    let name = "cef339a1456eb2699541dcf93eddfa917c25302bfda290a175a9abb793805322";
+    write(
+        &home,
+        &format!("XDG_CACHE_HOME/shelf/answers/{name}.json"),
+        answer,
+    );
+    write(&home, "books.csv", "Title,Author\nMomo,Ende");
+    let settings = r#"{"is_online": false}"#;
+    write(&home, "XDG_DATA_HOME/shelf/settings.json", settings);
+
+    assert_eq!(run(&home, &["import", "books.csv"]).0, 0);
+
+    let (_, json) = run(&home, &["export", "-"]);
+    assert!(!json.contains("work:5"), "{json}");
+}

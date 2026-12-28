@@ -37,6 +37,7 @@ mod library_view;
 mod measure;
 mod pages;
 mod reader;
+mod settings;
 mod texts;
 mod theme;
 

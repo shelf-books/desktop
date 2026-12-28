@@ -8,13 +8,16 @@ use heifer::{Options, image_crate::HeifDecoder};
 use image::{
     DynamicImage, Frame, ImageReader, codecs::jpeg::JpegEncoder, imageops::FilterType,
 };
-use library::{Catalogue, Library};
+use library::{Catalogue, Cover, Found, Library};
 use std::{
     fs,
     hash::{DefaultHasher, Hash, Hasher},
     io::Cursor,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
 };
 
 /// How high a cover is if it is one wide.
@@ -28,19 +31,28 @@ const MAX_PIXELS: u64 = 50_000_000;
 pub struct Covers {
     /// Not the one of the window, so looking for files does not hold up changes.
     library: Mutex<Library>,
-    pub catalogue: Catalogue,
+    /// Only asked while `is_online`, which can change at any time.
+    catalogue: Catalogue,
+    is_online: Arc<AtomicBool>,
     kept: PathBuf,
 }
 
 impl Covers {
-    pub fn open(folders: &Folders) -> Result<Covers> {
+    pub fn open(folders: &Folders, is_online: Arc<AtomicBool>) -> Result<Covers> {
         let kept = folders.cache.join("covers");
         fs::create_dir_all(&kept)?;
         Ok(Covers {
             library: Mutex::new(folders.open()?),
             catalogue: Catalogue::new(folders.cache.join("answers")),
+            is_online,
             kept,
         })
+    }
+
+    /// See `Catalogue::find`.
+    pub fn find_book(&self, isbn: &str, title: &str, author: &str) -> Option<Found> {
+        let is_online = self.is_online.load(Relaxed);
+        is_online.then(|| self.catalogue.find(isbn, title, author))?
     }
 
     /// The cover of a book, `width` pixels wide.
@@ -81,6 +93,7 @@ impl Covers {
         let covers = self.lock().covers(item)?;
         let cover = covers
             .iter()
+            .filter(|cover| self.may_load(cover))
             .find_map(|cover| decode(&cover.load(&self.catalogue).ok()?).ok())
             .context("no cover")?;
         let is_large = cover.width() > KEPT_WIDTH;
@@ -89,6 +102,10 @@ impl Covers {
             false => cover,
         };
         Ok(cover.into_rgb8().into())
+    }
+
+    fn may_load(&self, cover: &Cover) -> bool {
+        self.is_online.load(Relaxed) || !matches!(cover, Cover::Online(_))
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Library> {

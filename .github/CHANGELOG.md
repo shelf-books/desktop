@@ -17,3 +17,6 @@ There is no release yet. What the first one will have:
 - **Command line**: `shelf-books import`, `export` and `check` add books, also from Calibre,
   Goodreads and StoryGraph, write them to CSV or JSON, and find missing or broken files.
 - **Covers** come from the book, else from [shlf.bid](https://shlf.bid).
+- **Settings**: folder of the books, light or dark, a switch for everything online, import from
+  Calibre, Goodreads and StoryGraph, export as CSV or JSON, and a folder shared with Shelf for
+  Android.

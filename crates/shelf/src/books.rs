@@ -58,7 +58,7 @@ pub enum Picture {
 
 impl LibraryView {
     pub fn all_books(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let theme = Theme::of(window);
+        let theme = Theme::of(window, cx);
         if self.shown.is_empty() {
             return self.no_books(theme, cx);
         }
@@ -164,7 +164,7 @@ impl LibraryView {
         let rows: Vec<_> = rows.map(|row| places(row..row + 1)).collect();
         self.visible = visible;
 
-        let theme = Theme::of(window);
+        let theme = Theme::of(window, cx);
         let row = |places: Range<usize>| {
             let cards = places.map(|place| self.cover_card(place, theme, window, cx));
             div().flex().gap(px(GAP)).px(px(GAP)).children(cards)
@@ -240,7 +240,7 @@ impl LibraryView {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         self.visible = rows.clone();
-        let theme = Theme::of(window);
+        let theme = Theme::of(window, cx);
         rows.map(|place| self.table_row(place, theme, window, cx).into_any_element())
             .collect()
     }

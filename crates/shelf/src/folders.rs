@@ -1,6 +1,7 @@
 // Copyright the Shelf contributors
 // SPDX-License-Identifier: MIT
 
+use crate::settings::Settings;
 use anyhow::{Context, Result};
 use library::{Library, device_id, new_item};
 use std::{
@@ -16,7 +17,8 @@ pub struct Folders {
     data: PathBuf,
     /// Can be deleted at any time.
     pub cache: PathBuf,
-    books: PathBuf,
+    /// For books, unless the user chose another folder.
+    pub books: PathBuf,
 }
 
 impl Folders {
@@ -42,6 +44,17 @@ impl Folders {
         self.data.join("look.json")
     }
 
+    pub fn settings(&self) -> PathBuf {
+        self.data.join("settings.json")
+    }
+
+    /// Where new books go. A folder the user chose can be on a disk that is not there.
+    pub fn books_folder(&self) -> PathBuf {
+        let chosen = Settings::read(&self.settings()).books;
+        let chosen = chosen.filter(|folder| folder.is_dir());
+        chosen.unwrap_or_else(|| self.books.clone())
+    }
+
     pub fn open(&self) -> Result<Library> {
         fs::create_dir_all(&self.data)?;
         let device = device_id(&self.data)?;
@@ -53,7 +66,7 @@ impl Folders {
                 self.data.join(id + ".db")
             }
         };
-        Library::open(&path, &self.books, &device)
+        Library::open(&path, &self.books_folder(), &device)
     }
 
     fn library(&self) -> Result<Option<PathBuf>> {

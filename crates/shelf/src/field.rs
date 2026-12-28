@@ -429,7 +429,7 @@ impl Render for Field {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let theme = self.theme.unwrap_or_else(|| Theme::of(window));
+        let theme = self.theme.unwrap_or_else(|| Theme::of(window, cx));
         let selected = HighlightStyle {
             background_color: Some(theme.accent.alpha(0.3).into()),
             ..Default::default()
@@ -524,7 +524,7 @@ fn paint_cursor(
     {
         let line = Bounds::new(area.origin, size(px(1.5), area.size.height));
         let theme = field.read(cx).theme;
-        let theme = theme.unwrap_or_else(|| Theme::of(window));
+        let theme = theme.unwrap_or_else(|| Theme::of(window, cx));
         window.paint_quad(fill(line, theme.text));
     }
 }
