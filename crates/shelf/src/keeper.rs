@@ -453,7 +453,7 @@ mod tests {
         wait(&view, cx, |view| view.shown.len() == 1);
         cx.simulate_keystrokes(secondary!(","));
         // Behind the change of the folder and the four times.
-        cx.simulate_keystrokes(&["tab"; 19].join(" "));
+        cx.simulate_keystrokes(&["tab"; 21].join(" "));
         cx.simulate_keystrokes("enter");
         wait(&view, cx, |view| view.shown.len() == 2);
         cx.advance_clock(Duration::ZERO);

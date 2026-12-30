@@ -600,6 +600,7 @@ impl LibraryView {
                 self.devices.problem = problem;
             }
         }
+        self.settings.shows_sources = false;
         self.settings.scroll.scroll_to_item(DEVICES_ROW);
         cx.notify();
     }
@@ -882,8 +883,8 @@ mod tests {
         let phone = Phone::new();
         wait(&view, &mut cx, |view| count(view) == Some(0));
         cx.simulate_keystrokes(secondary!(","));
-        // Behind the button of the side bar and all other sections with buttons.
-        cx.simulate_keystrokes(&["tab"; 21].join(" "));
+        // Behind the side bar, the tabs and all other sections with buttons.
+        cx.simulate_keystrokes(&["tab"; 23].join(" "));
         cx.simulate_keystrokes("enter");
         let answer = phone.ask(&view, &mut cx);
         cx.simulate_keystrokes("tab enter");
@@ -932,7 +933,7 @@ mod tests {
         phone.hears(&id, "removed", &json!(true));
 
         cx.simulate_keystrokes(secondary!(","));
-        cx.simulate_keystrokes(&["tab"; 21].join(" "));
+        cx.simulate_keystrokes(&["tab"; 23].join(" "));
         cx.simulate_keystrokes("enter");
         wait(&view, cx, |view| count(view) == Some(0));
         phone.set(&view, "book:8", json!({ "title": "Persuasion" }), cx);
@@ -981,7 +982,7 @@ mod tests {
         wait(&view, cx, |view| count(view) == Some(0));
         let (other, code, offer) = other_computer(true);
         cx.simulate_keystrokes(secondary!(","));
-        cx.simulate_keystrokes(&["tab"; 22].join(" "));
+        cx.simulate_keystrokes(&["tab"; 24].join(" "));
         cx.simulate_input(&code.to_lowercase());
         cx.simulate_keystrokes("enter");
 

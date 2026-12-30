@@ -35,8 +35,8 @@ What changed for people who use Shelf for desktop.
 - **Backup**: the library is saved every day, or as often as you choose, and the settings show
   the backups and restore one of them. What was there before is backed up first. The files of
   the books are not included.
-- **Sources of the catalogue**: the settings list every library whose data it is made from,
-  with licence and link.
+- **Sources of the catalogue**: a tab of the settings lists every library whose data it is
+  made from, with licence and link.
 - Folders that are added no longer give books from the trash or other hidden folders.
 
 ## 0.1.0 (2026-12-28)
