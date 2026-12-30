@@ -11,21 +11,22 @@ use crate::{
     library_view::{Librarian, LibraryView, Message},
     places::Visit,
     sides::Sides,
+    sources::SOURCES,
     texts::TEXTS,
     theme::{Colors, GAP, SERIF, Theme, choose_colors, icon},
 };
 use anyhow::{Result, ensure};
 use gpui::{
     App, Bounds, Context, Div, ElementId, FocusHandle, FontWeight, PathPromptOptions,
-    Pixels, Role, ScrollHandle, SharedString, Size, Stateful, Task, Window, WindowBounds,
-    actions, div, point, prelude::*, px, size,
+    Pixels, Point, Role, ScrollHandle, SharedString, Size, Stateful, Task, Window,
+    WindowBounds, actions, div, point, prelude::*, px, size,
 };
 use jiff::ZonedDateTime;
 use library::{Find, Goals, Library, Sort, replace_file};
 use serde::{Deserialize, Serialize};
 use std::{
     cell::Cell,
-    fs,
+    fs, iter,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -38,7 +39,8 @@ pub const SMALLEST_WINDOW: Size<Pixels> = Size {
     width: px(960.0),
     height: px(560.0),
 };
-const SECTIONS: usize = 10;
+/// Enough for the tab with the most, a note and all sources.
+const SECTIONS: usize = 1 + SOURCES.len();
 /// Its row on the page.
 pub const DEVICES_ROW: usize = 4;
 /// Of the page, from which two sections are side by side.
@@ -148,6 +150,7 @@ impl Settings {
 pub struct SettingsPage {
     pub saved: Settings,
     pub is_open: bool,
+    pub shows_sources: bool,
     pub focus: FocusHandle,
     sections: [FocusHandle; SECTIONS],
     pub scroll: ScrollHandle,
@@ -181,6 +184,7 @@ impl SettingsPage {
             saved,
             download: None,
             is_open: false,
+            shows_sources: false,
             focus: cx.focus_handle(),
             sections: [(); SECTIONS].map(|()| cx.focus_handle()),
             scroll: ScrollHandle::new(),
@@ -204,6 +208,7 @@ impl LibraryView {
         }
         self.save_details(window, cx);
         self.settings.is_open = true;
+        self.settings.shows_sources = false;
         window.focus(&self.settings.focus, cx);
         self.keep_soon(Duration::ZERO, window, cx);
         cx.notify();
@@ -457,25 +462,21 @@ impl LibraryView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let sections = [
-            self.books_section(theme, cx),
-            self.watched_section(theme, cx),
-            self.colors_section(theme, cx),
-            self.online_section(theme, cx),
-            self.catalogue_section(theme, cx),
-            self.files_section(theme, cx),
-            self.shared_section(theme, cx),
-            self.backup_section(theme, cx),
-            self.devices_section(theme, cx),
-            credits_section(theme),
-        ];
+        let shows_sources = self.settings.shows_sources;
+        let (sections, rows): (_, &[usize]) = match shows_sources {
+            true => (sources(theme), &[]),
+            false => (self.general_sections(theme, cx), &[2, 2, 2, 2, 1, 1]),
+        };
         let handles = &self.settings.sections;
         let focused = handles
             .iter()
             .position(|it| it.contains_focused(window, cx));
         if let Some(section) = focused.filter(|_| window.last_input_was_keyboard()) {
-            // The last two have a row of their own.
-            let row = (section / 2).max(section.saturating_sub(4));
+            // The last two and the sources have a row of their own.
+            let row = match shows_sources {
+                true => section,
+                false => (section / 2).max(section.saturating_sub(4)),
+            };
             self.settings.scroll.scroll_to_item(row);
         }
         let sections = sections.into_iter().zip(handles);
@@ -484,10 +485,11 @@ impl LibraryView {
         let (left, _) = self.side_widths(window);
         let width = f32::from(window.viewport_size().width) - left;
         let is_wide = width >= TWO_COLUMNS;
-        let rows = [2, 2, 2, 2, 1, 1].map(|count| {
+        let rows = rows.iter().map(|&count| {
             let row = div().flex().when(!is_wide, |row| row.flex_col());
             row.gap_4().pb_4().children(sections.by_ref().take(count))
         });
+        let rows = rows.collect::<Vec<_>>();
 
         let title = div()
             .font_family(SERIF)
@@ -502,7 +504,10 @@ impl LibraryView {
             .flex()
             .flex_col()
             .track_focus(&self.settings.focus)
-            .child(head.child(title.child(TEXTS.settings)))
+            .child(
+                head.child(title.child(TEXTS.settings))
+                    .child(self.tabs(theme, cx)),
+            )
             .child(
                 div()
                     .id("settings page")
@@ -513,8 +518,41 @@ impl LibraryView {
                     .min_h_0()
                     .overflow_y_scroll()
                     .px(px(GAP))
-                    .children(rows),
+                    .children(rows)
+                    .children(sections),
             )
+    }
+
+    fn tabs(&self, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
+        let tabs = [(TEXTS.general, false), (TEXTS.catalogue_sources, true)];
+        let tabs = tabs.map(|(label, shows_sources)| {
+            theme
+                .button(label, label, self.settings.shows_sources == shows_sources)
+                .role(Role::Tab)
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.settings.shows_sources = shows_sources;
+                    view.settings.scroll.set_offset(Point::default());
+                    cx.notify();
+                }))
+                .child(label)
+        });
+        let list = div().id("tabs").role(Role::TabList).ml_4().flex().gap_1();
+        list.children(tabs)
+    }
+
+    fn general_sections(&self, theme: Theme, cx: &Context<Self>) -> Vec<Stateful<Div>> {
+        vec![
+            self.books_section(theme, cx),
+            self.watched_section(theme, cx),
+            self.colors_section(theme, cx),
+            self.online_section(theme, cx),
+            self.catalogue_section(theme, cx),
+            self.files_section(theme, cx),
+            self.shared_section(theme, cx),
+            self.backup_section(theme, cx),
+            self.devices_section(theme, cx),
+            credits_section(theme),
+        ]
     }
 
     fn books_section(&self, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
@@ -725,6 +763,23 @@ fn credits_section(theme: Theme) -> Stateful<Div> {
         .child(labelled(theme, TEXTS.connection, text(iroh)))
 }
 
+fn sources(theme: Theme) -> Vec<Stateful<Div>> {
+    let about = note(theme, TEXTS.catalogue_sources_note).px_2().pb_2();
+    let sources = SOURCES.iter().map(move |&(name, licence, address)| {
+        let column = || div().flex_1().min_w_0();
+        let link = theme
+            .button("link", format!("{name}, {licence}"), false)
+            .role(Role::Link)
+            .h_auto()
+            .py_1()
+            .on_click(move |_, _, cx| cx.open_url(address))
+            .child(column().text_color(theme.accent).child(name))
+            .child(column().text_color(theme.muted).child(licence));
+        div().id(address).child(link)
+    });
+    iter::once(about).chain(sources).collect()
+}
+
 /// The window in small in these colours. Without a choice it is half light, half dark.
 fn sample(theme: Theme, colors: Option<Colors>) -> Div {
     let parts = match colors {
@@ -873,8 +928,8 @@ mod tests {
         cx.simulate_keystrokes(secondary!(","));
         assert!(view.read_with(cx, |view, _| view.settings.is_open));
 
-        // The side bar, two folders, three choices of colours, then the switch.
-        cx.simulate_keystrokes("tab tab tab tab tab tab tab space");
+        // The side bar, two tabs, two folders, three choices of colours, then the switch.
+        cx.simulate_keystrokes("tab tab tab tab tab tab tab tab tab space");
         wait(&view, cx, |_| !saved(folder.path()).is_online);
         cx.simulate_keystrokes("shift-tab enter");
         wait(&view, cx, |_| {
@@ -890,6 +945,23 @@ mod tests {
         cx.simulate_input("nothing");
         wait(&view, cx, |view| view.shown.is_empty());
         assert!(view.read_with(cx, |view, _| !view.settings.is_open));
+    }
+
+    #[gpui::test]
+    fn shows_the_sources_in_a_tab_of_their_own(cx: &mut TestAppContext) {
+        let (_folder, view, mut cx) = open(["Momo"], cx);
+        let cx = &mut cx;
+        let shows_sources = |view: &LibraryView, _: &App| view.settings.shows_sources;
+        cx.simulate_keystrokes(secondary!(","));
+        assert!(!view.read_with(cx, shows_sources));
+
+        cx.simulate_keystrokes("tab tab tab enter tab tab enter");
+        assert!(view.read_with(cx, shows_sources));
+        assert_eq!(cx.platform().opened_url().as_deref(), Some(SOURCES[1].2));
+
+        cx.simulate_keystrokes("escape");
+        cx.simulate_keystrokes(secondary!(","));
+        assert!(!view.read_with(cx, shows_sources));
     }
 
     #[gpui::test]
@@ -979,7 +1051,7 @@ mod tests {
         let (moved, moved_path) = add("moved.txt");
 
         cx.simulate_keystrokes(secondary!(","));
-        cx.simulate_keystrokes("tab tab enter");
+        cx.simulate_keystrokes("tab tab tab tab enter");
         let books = folder.path().join("other");
         fs::create_dir(&books).unwrap();
         // The settings are on disk before the library knows the folder.
