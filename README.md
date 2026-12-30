@@ -161,3 +161,98 @@ problems [privately](.github/SECURITY.md). What changed is in the
 ## License
 
 [MIT](LICENSE)
+
+The catalogue is made from the data of these sources. All records were converted and
+merged.
+
+<sub>
+<a href="https://openlibrary.org">Open Library</a> (CC0) ·
+<a href="https://www.wikidata.org">Wikidata</a> (CC0) ·
+<a href="https://www.gutenberg.org">Project Gutenberg</a> (public domain) ·
+<a href="https://data.dnb.de/opendata/">DNB</a> Germany (CC0) ·
+<a href="https://data.digar.ee/">ERB</a> Estonia (CC0) ·
+<a href="https://www.bnf.fr/fr/les-donnees-de-la-bnf">BnF</a> France (Licence Ouverte) ·
+<a href="https://libris.kb.se/">LIBRIS</a> Sweden (CC0) ·
+<a href="https://data.bn.org.pl/">BN</a> Poland (CC0) ·
+<a href="https://aleph.nkp.cz/data/">NKP and the Czech union catalogue</a> (CC0) ·
+<a href="https://lod.nl.go.kr/">NLK</a> Korea (KOGL type 1) ·
+<a href="https://data.nationallibrary.fi/">Fennica</a> Finland (CC0) ·
+<a href="https://bl.iro.bl.uk/server/api/core/items/d194ffaf-4d53-4313-b6f2-25a97f92e99f">BNB</a> UK (CC0) ·
+<a href="https://www.bne.es/es/catalogos/datos-enlazados">BNE</a> Spain (CC0) ·
+<a href="https://ci.nii.ac.jp/books/">CiNii Books</a> Japan, NACSIS-CAT, National Institute
+of Informatics (<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>) ·
+<a href="https://ndlsearch.ndl.go.jp/">NDL</a> Japan
+(<a href="https://www.ndl.go.jp/en/use/open_data/">NDL Public Data License 1.0</a>) ·
+<a href="https://dati.lnb.lv/">LNB</a> Latvia (CC0) ·
+<a href="https://opendata.bnportugal.gov.pt/">BNP</a> Portugal (CC0) ·
+<a href="https://www.loc.gov/cds/products/MDSConnect-books_all.html">Library of Congress</a>
+(public domain) ·
+<a href="https://data.gov.tw/dataset/6730">NCL</a> Taiwan
+(<a href="https://data.gov.tw/license">Open Government Data License 1.0</a>) ·
+<a href="https://data.bibliotheken.nl/id/dataset/nbt">KB</a> Netherlands
+(<a href="https://opendatacommons.org/licenses/by/1-0/">ODC-By 1.0</a>) ·
+<a href="https://www.donneesquebec.ca/recherche/dataset/documents_publies_quebec">BAnQ</a> Quebec
+(<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>) ·
+<a href="https://data.norge.no/en/datasets/d1da7028-d509-3478-86ad-ea65b2089993">Nasjonalbiblioteket</a>
+Norway via Sikt (<a href="https://data.norge.no/nlod/en/2.0">NLOD 2.0</a>) ·
+<a href="https://labs.onb.ac.at/en/dataset/catalogue/">ÖNB Labs / Österreichische Nationalbibliothek</a> (CC0) ·
+<a href="https://www.bib-bvb.de/web/b3kat/open-data">B3Kat</a> Germany (CC0) ·
+<a href="https://wiki.k10plus.de/display/K10PLUS/Open+Data">K10plus</a> Germany (CC0) ·
+<a href="https://opendata.swiss/en/dataset/swiss-book-2001">Swiss Book (Swiss National Library)</a>
+(<a href="https://www.nb.admin.ch/de/open-data-policy-de">open use</a>) ·
+<a href="https://mnm.hu">Hungarian National Museum library</a> (CC0) ·
+<a href="https://lobid.org/resources">hbz (lobid)</a> (CC0) ·
+<a href="https://library.harvard.edu/services-tools/harvard-library-apis-datasets">Harvard Library</a> (CC0) ·
+<a href="https://metadata.library.yale.edu/">Yale University Library</a>
+(CC0, WorldCat records of OCLC: <a href="https://opendatacommons.org/licenses/by/1-0/">ODC-By 1.0</a>) ·
+<a href="https://lito.cul.columbia.edu/extracts/ColumbiaLibraryCatalog/">Columbia University Libraries</a> (CC0) ·
+<a href="https://library.princeton.edu">Princeton University Library</a> (CC0) ·
+<a href="https://www.lib.umich.edu">University of Michigan Library</a> (CC0) ·
+<a href="https://www.hathitrust.org/">HathiTrust</a> (CC0 for its own records) ·
+<a href="https://data.seattle.gov">Seattle Public Library</a> (public domain) ·
+<a href="https://www.doabooks.org">DOAB open access books</a> (CC0) ·
+<a href="https://inventaire.io/">Inventaire</a> (CC0) ·
+<a href="https://dados.ufg.br/dataset/8b2fe084-c02d-4af2-8ae8-a65eafb83b29">Universidade Federal de Goiás</a>
+(<a href="https://opendefinition.org/licenses/cc-by/">CC BY</a>) ·
+<a href="https://data.gov.tw/dataset/7502">National Central Library and union catalogue Taiwan</a>
+(<a href="https://data.gov.tw/license">Open Government Data License 1.0</a>) ·
+<a href="https://e-isbn.pl">Polish ISBN agency (e-ISBN)</a> (open data, dane.gov.pl) ·
+<a href="https://dati.comune.roma.it/catalog/dataset/d879">Biblioteche di Roma (Roma Capitale)</a>
+(<a href="https://opendefinition.org/licenses/cc-by/">CC BY</a>) ·
+<a href="https://data.gov.gr/dataset/books-eudoxus">Eudoxus university textbooks (ΕΔΥΤΕ)</a>
+(<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>) ·
+<a href="https://data.gov.gr/dataset/katalogos-tekmirion-dramalibrary">Drama Public Library</a>
+(<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>) ·
+<a href="https://data.gov.gr/dataset/katalogos-tekmirion-vivliothikis">Kilkis Public Library</a>
+(<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>) ·
+<a href="https://data.gov.gr/dataset/vivliografikos-katalogos-dimosias-kentrikis-vivliothikis-pyrgoy">Pyrgos Public Library</a>
+(<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>) ·
+<a href="https://data.gov.gr/dataset/katalogos-tekmirion-dimosias-roymaneioy-vivliothikis-molaon">Molaoi Public Library</a>
+(<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>) ·
+<a href="https://data.gov.gr/dataset/katalogos-tekmirion-dimosias-vivliothikis-areopolis">Areopoli Public Library</a>
+(<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>) ·
+<a href="https://datos.madrid.es/dataset/300493-0-biblioteca-especializada-catalog">Special libraries of Madrid (Ayuntamiento de Madrid)</a>
+(<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>) ·
+<a href="https://analisi.transparenciacatalunya.cat/d/38wg-dg8h">Generalitat de Catalunya. Entitat
+Autònoma del Diari Oficial i de Publicacions</a>, with its
+<a href="https://analisi.transparenciacatalunya.cat/d/tajd-qtp8">free publications</a>,
+data last updated on 1 and 2 December 2026
+(<a href="https://administraciodigital.gencat.cat/ca/dades/dades-obertes/informacio-practica/llicencies/">Llicència
+oberta d'ús d'informació - Catalunya</a>) ·
+<a href="https://data.gov.lv/dati/dataset/vienota-biblioteku-kopkataloga-atvertie-bibliografiskie-dati">Latvian
+union catalogue</a>, Kultūras informācijas sistēmu centrs (CC0) ·
+<a href="https://www.dati.gov.it/node/view-dataset/dataset?id=be683951-d9ba-4420-9d28-2d890d745e8b">Libraries
+of Piedmont (Polo SBN TO0)</a>, Regione Piemonte
+(<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>) ·
+<a href="https://data.gov.hk/en-data/dataset/hk-lcsd-lib-lib-bro">A Catalogue of Books
+Printed in Hong Kong</a>, Hong Kong Public Libraries, owned by the Government of the Hong
+Kong Special Administrative Region, from DATA.GOV.HK
+(<a href="https://data.gov.hk/en/terms-and-conditions">terms of use</a>) ·
+<a href="https://donnees.montreal.ca/dataset/catalogue-bibliotheques">Bibliothèques
+de Montréal</a>, Ville de Montréal
+(<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>) ·
+<a href="https://www.crossref.org/documentation/retrieve-metadata/">Crossref</a> books with a DOI
+(facts, no rights claimed) ·
+<a href="https://www.kiwi.fi/spaces/Datacatalog/pages/86977151/Melinda">Melinda</a>,
+union catalogue of Finland, National Library of Finland (CC0).
+</sub>

@@ -11,6 +11,7 @@ use crate::{
     library_view::{Librarian, LibraryView, Message},
     places::Visit,
     sides::Sides,
+    sources::SOURCES,
     texts::TEXTS,
     theme::{Colors, GAP, SERIF, Theme, choose_colors, icon},
 };
@@ -25,7 +26,7 @@ use library::{Find, Goals, Library, Sort, replace_file};
 use serde::{Deserialize, Serialize};
 use std::{
     cell::Cell,
-    fs,
+    fs, iter,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -38,7 +39,8 @@ pub const SMALLEST_WINDOW: Size<Pixels> = Size {
     width: px(960.0),
     height: px(560.0),
 };
-const SECTIONS: usize = 10;
+/// With the heading of the sources and each of them.
+const SECTIONS: usize = 11 + SOURCES.len();
 /// Its row on the page.
 pub const DEVICES_ROW: usize = 4;
 /// Of the page, from which two sections are side by side.
@@ -474,11 +476,11 @@ impl LibraryView {
             .iter()
             .position(|it| it.contains_focused(window, cx));
         if let Some(section) = focused.filter(|_| window.last_input_was_keyboard()) {
-            // The last two have a row of their own.
+            // From the ninth on each has a row of its own.
             let row = (section / 2).max(section.saturating_sub(4));
             self.settings.scroll.scroll_to_item(row);
         }
-        let sections = sections.into_iter().zip(handles);
+        let sections = sections.into_iter().chain(sources(theme)).zip(handles);
         let mut sections = sections.map(|(section, handle)| section.track_focus(handle));
 
         let (left, _) = self.side_widths(window);
@@ -513,7 +515,8 @@ impl LibraryView {
                     .min_h_0()
                     .overflow_y_scroll()
                     .px(px(GAP))
-                    .children(rows),
+                    .children(rows)
+                    .children(sections),
             )
     }
 
@@ -723,6 +726,25 @@ fn credits_section(theme: Theme) -> Stateful<Div> {
         .child(labelled(theme, TEXTS.fonts, text(fonts)))
         .child(labelled(theme, TEXTS.icons, text("Lucide (ISC)")))
         .child(labelled(theme, TEXTS.connection, text(iroh)))
+}
+
+fn sources(theme: Theme) -> impl Iterator<Item = Stateful<Div>> {
+    let heading = section(theme, icon!("library"), TEXTS.catalogue_sources)
+        .mb_2()
+        .child(note(theme, TEXTS.catalogue_sources_note));
+    let sources = SOURCES.iter().map(move |&(name, licence, address)| {
+        let column = || div().flex_1().min_w_0();
+        let link = theme
+            .button("link", format!("{name}, {licence}"), false)
+            .role(Role::Link)
+            .h_auto()
+            .py_1()
+            .on_click(move |_, _, cx| cx.open_url(address))
+            .child(column().text_color(theme.accent).child(name))
+            .child(column().text_color(theme.muted).child(licence));
+        div().id(address).child(link)
+    });
+    iter::once(heading).chain(sources)
 }
 
 /// The window in small in these colours. Without a choice it is half light, half dark.
