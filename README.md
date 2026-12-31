@@ -158,6 +158,8 @@ app on your computer. Bugs go to the
 problems [privately](.github/SECURITY.md). What changed is in the
 [changelog](.github/CHANGELOG.md).
 
+The code is mirrored daily on [Codeberg](https://codeberg.org/shelf-books/desktop).
+
 ## License
 
 [MIT](LICENSE)
