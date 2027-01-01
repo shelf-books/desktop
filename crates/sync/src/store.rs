@@ -17,7 +17,8 @@ use std::{
 };
 
 const LATEST_FROM_NOW: i64 = 5 * 60 * 1000;
-const LONGEST_WAIT: Duration = Duration::from_secs(5);
+// SQLite gives up after 5 seconds, so this leaves time for more than one attempt.
+const LONGEST_WAIT: Duration = Duration::from_secs(20);
 
 // A batch ends with the change that passes its limit, so both together have to fit into
 // one message.
