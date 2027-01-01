@@ -58,12 +58,15 @@ impl Store {
         let mut connection = Connection::open(path)?;
         let start = Instant::now();
 
-        // SQLite waits for other connections by itself, except while one turns WAL on.
+        // Two connections that turn WAL on can block each other. Waiting inside SQLite would
+        // keep their locks, so each attempt gives up at once.
+        connection.busy_timeout(Duration::ZERO)?;
         while let Err(error) = connection.execute_batch(include_str!("schema.sql")) {
             let is_busy = error.sqlite_error_code() == Some(ErrorCode::DatabaseBusy);
             ensure!(is_busy && start.elapsed() < LONGEST_WAIT, error);
             sleep(Duration::from_millis(10));
         }
+        connection.busy_timeout(LONGEST_WAIT)?;
 
         // A transaction that reads before it writes fails if another one wrote meanwhile.
         connection.set_transaction_behavior(TransactionBehavior::Immediate);
