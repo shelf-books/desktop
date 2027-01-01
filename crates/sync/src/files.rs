@@ -12,13 +12,13 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
-    io::{Read, SeekFrom},
+    io::{Read, SeekFrom, Write},
     marker,
     path::{Path, PathBuf},
     sync::Arc,
 };
 use tokio::{
-    io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
+    io::{AsyncReadExt, AsyncSeekExt},
     task::spawn_blocking,
 };
 use tokio_util::sync::CancellationToken;
@@ -165,9 +165,9 @@ impl Inner {
         sha256: &str,
         part: &Path,
     ) -> Result<()> {
-        let mut options = tokio::fs::OpenOptions::new();
-        let mut file = options.create(true).append(true).open(part).await?;
-        let mut done = file.metadata().await?.len();
+        // Files of tokio can still write after a cancelled download, into the next one.
+        let mut file = File::options().create(true).append(true).open(part)?;
+        let mut done = file.metadata()?.len();
 
         let request = Request::File {
             sha256: sha256.to_owned(),
@@ -194,10 +194,10 @@ impl Inner {
             let rest = CHUNK.min((size - done) as usize);
             let chunk = receive.read_chunk(rest).await.or(Err(Error::Offline))?;
             let chunk = chunk.ok_or(Error::Offline)?;
-            file.write_all(&chunk).await?;
+            file.write_all(&chunk)?;
             done += chunk.len() as u64;
         }
-        Ok(file.sync_all().await?)
+        Ok(file.sync_all()?)
     }
 
     fn report(&self, sha256: &str, progress: Progress) {
