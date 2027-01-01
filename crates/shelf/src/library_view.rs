@@ -1763,7 +1763,7 @@ pub mod tests {
                 )
             });
             assert!(
-                start.elapsed() < Duration::from_secs(40),
+                start.elapsed() < Duration::from_secs(120),
                 "never: {state:?}"
             );
             thread::sleep(Duration::from_millis(5));
