@@ -17,7 +17,8 @@ use std::{
 };
 
 const LATEST_FROM_NOW: i64 = 5 * 60 * 1000;
-const LONGEST_WAIT: Duration = Duration::from_secs(5);
+// SQLite gives up after 5 seconds, so this leaves time for more than one attempt.
+const LONGEST_WAIT: Duration = Duration::from_secs(20);
 
 // A batch ends with the change that passes its limit, so both together have to fit into
 // one message.
@@ -58,15 +59,12 @@ impl Store {
         let mut connection = Connection::open(path)?;
         let start = Instant::now();
 
-        // Two connections that turn WAL on can block each other. Waiting inside SQLite would
-        // keep their locks, so each attempt gives up at once.
-        connection.busy_timeout(Duration::ZERO)?;
+        // SQLite waits for other connections by itself, except while one turns WAL on.
         while let Err(error) = connection.execute_batch(include_str!("schema.sql")) {
             let is_busy = error.sqlite_error_code() == Some(ErrorCode::DatabaseBusy);
             ensure!(is_busy && start.elapsed() < LONGEST_WAIT, error);
             sleep(Duration::from_millis(10));
         }
-        connection.busy_timeout(LONGEST_WAIT)?;
 
         // A transaction that reads before it writes fails if another one wrote meanwhile.
         connection.set_transaction_behavior(TransactionBehavior::Immediate);
