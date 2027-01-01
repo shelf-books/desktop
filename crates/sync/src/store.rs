@@ -65,6 +65,7 @@ impl Store {
             ensure!(is_busy && start.elapsed() < LONGEST_WAIT, error);
             sleep(Duration::from_millis(10));
         }
+        connection.busy_timeout(LONGEST_WAIT)?;
 
         // A transaction that reads before it writes fails if another one wrote meanwhile.
         connection.set_transaction_behavior(TransactionBehavior::Immediate);
