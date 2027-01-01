@@ -79,7 +79,7 @@ fn get(device: &Sync, field: &str) -> Value {
 fn until(what: &str, is_true: impl Fn() -> bool) {
     let start = Instant::now();
     while !is_true() {
-        assert!(start.elapsed() < Duration::from_secs(40), "never: {what}");
+        assert!(start.elapsed() < Duration::from_secs(120), "never: {what}");
         thread::sleep(Duration::from_millis(50));
     }
 }

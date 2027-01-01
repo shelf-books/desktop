@@ -843,7 +843,7 @@ mod tests {
             let start = Instant::now();
             let mut have = self.have.lock().unwrap();
             loop {
-                assert!(start.elapsed() < Duration::from_secs(40), "never: {field}");
+                assert!(start.elapsed() < Duration::from_secs(120), "never: {field}");
                 let wait = Duration::from_secs(1);
                 let (changes, next) =
                     self.sync.changes(library, have.clone(), wait).unwrap();

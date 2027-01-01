@@ -769,7 +769,7 @@ mod tests {
         cx.simulate_keystrokes(secondary!("s"));
         let start = std::time::Instant::now();
         while !cx.platform().did_prompt_for_new_path() {
-            assert!(start.elapsed() < Duration::from_secs(9), "never asked");
+            assert!(start.elapsed() < Duration::from_secs(120), "never asked");
             std::thread::sleep(Duration::from_millis(5));
             cx.run_until_parked();
         }

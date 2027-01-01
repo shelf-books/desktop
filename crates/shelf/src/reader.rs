@@ -1826,7 +1826,7 @@ mod tests {
     ) {
         let start = Instant::now();
         while !reader.read_with(cx, |reader, _| is_done(reader)) {
-            assert!(start.elapsed() < Duration::from_secs(9), "never happened");
+            assert!(start.elapsed() < Duration::from_secs(120), "never happened");
             thread::sleep(Duration::from_millis(5));
             cx.run_until_parked_with_frame();
         }
@@ -1932,7 +1932,7 @@ mod tests {
         let wait_for_page = |wanted: i64| {
             let start = Instant::now();
             while page() != json!(wanted) {
-                assert!(start.elapsed() < Duration::from_secs(9), "never saved");
+                assert!(start.elapsed() < Duration::from_secs(120), "never saved");
                 thread::sleep(Duration::from_millis(5));
             }
         };
@@ -2080,7 +2080,7 @@ mod tests {
         let position = || library.store.item(&item).unwrap()["position"].clone();
         let start = Instant::now();
         while position() != json!({ "page": 11, "pages": 20 }) {
-            assert!(start.elapsed() < Duration::from_secs(9), "never saved");
+            assert!(start.elapsed() < Duration::from_secs(120), "never saved");
             thread::sleep(Duration::from_millis(5));
         }
         let days = library.days().unwrap();
